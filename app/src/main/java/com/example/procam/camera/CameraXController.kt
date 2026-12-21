@@ -1,0 +1,731 @@
+package com.example.procam.camera
+
+import android.content.Context
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.util.Range
+import android.view.Surface
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.*
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.*
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.Executors
+
+/**
+ * The only class that talks to camera hardware. The UI observes [state].
+ * All lifecycle/recording/storage decisions live in [CameraSessionEngine] inside `:camera-core`.
+ * Engine modules for Phases 1–8 are exposed here for upcoming UI integration without breaking
+ * the [CameraController] contract.
+ */
+class CameraXController(private val context: Context) : CameraController {
+    // Engine adapters (Phases 1–8)
+    val settingsStore: SettingsStore = SharedPreferencesSettingsStore(context)
+    private val restoredSettings = settingsStore.load()
+
+    private val _state = MutableStateFlow(
+        CameraUiState(
+            mode = restoredSettings.mode,
+            front = restoredSettings.front,
+            quality = restoredSettings.quality,
+        )
+    )
+    override val state = _state.asStateFlow()
+
+    private val executor = ContextCompat.getMainExecutor(context)
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ProCam-IO").apply { isDaemon = true }
+    }
+
+    val manualControls = Camera2ManualControlAdapter()
+    val monitoring = FrameAnalysisProcessor()
+    val audioEngine = AndroidAudioEngine(context)
+    val lutProcessor = LutGlSurfaceProcessor()
+    val videoMetadataReader = VideoMetadataReader(context)
+    val mediaBrowser = MediaStoreBrowser(context)
+    val thermalMonitor = ThermalMonitor(context)
+    val batteryMonitor = BatteryMonitor(context)
+    val levelSensor = LevelSensorReader(context)
+    val videoProbes = ProVideoHardwareProbes(context)
+    val externalDisplayMonitor = ExternalDisplayMonitor(context)
+    val lutLibrary = LutLibraryManager(context)
+    val externalStorage = ExternalStorageManager(context)
+    val profileRepository = ProfileRepository(context)
+    val clipSidecars = ClipSidecarStore(context)
+    val photoExifReader = PhotoExifReader(context)
+    val cloudUploadQueue = CloudUploadQueue()
+    val timecodeGenerator = TimecodeGenerator()
+    val updater = GitHubUpdateChecker(context)
+
+    private val _slateInfo = MutableStateFlow(SlateInfo())
+    val slateInfo = _slateInfo.asStateFlow()
+
+    private val _orientationLock = MutableStateFlow(OrientationLockMode.AUTO)
+    val orientationLock = _orientationLock.asStateFlow()
+
+    private val _volumeButtonAction = MutableStateFlow(VolumeButtonAction.SHUTTER_OR_RECORD)
+    val volumeButtonAction = _volumeButtonAction.asStateFlow()
+
+    private val _cleanScreen = MutableStateFlow(CleanScreenState())
+    val cleanScreen = _cleanScreen.asStateFlow()
+
+    private val _codecSupport = MutableStateFlow<List<CodecSupport>>(emptyList())
+    val codecSupport = _codecSupport.asStateFlow()
+
+    private val _highSpeedCapability = MutableStateFlow<HighSpeedCapability?>(null)
+    val highSpeedCapability = _highSpeedCapability.asStateFlow()
+
+    private val _openGateCapability = MutableStateFlow<OpenGateCapability?>(null)
+    val openGateCapability = _openGateCapability.asStateFlow()
+
+    private val _lensStops = MutableStateFlow<List<LensStop>>(emptyList())
+    val lensStops = _lensStops.asStateFlow()
+
+    private val _monitoringUsingFallback = MutableStateFlow(false)
+    val monitoringUsingFallback = _monitoringUsingFallback.asStateFlow()
+
+    private var remoteServer: LanRemoteServer? = null
+    private var lastRawSensorRotation: Int = Surface.ROTATION_0
+
+    private val _deviceCapabilities = MutableStateFlow<DeviceCapabilities?>(null)
+    val deviceCapabilities = _deviceCapabilities.asStateFlow()
+
+    private val _currentLensCapabilities = MutableStateFlow<LensCapabilities?>(null)
+    val currentLensCapabilities = _currentLensCapabilities.asStateFlow()
+
+    private val _lastVideoMetadata = MutableStateFlow<RecordedVideoMetadata?>(null)
+    val lastVideoMetadata = _lastVideoMetadata.asStateFlow()
+
+    private val _lastVideoDiffs = MutableStateFlow<List<VideoMetadataDiff>>(emptyList())
+    val lastVideoDiffs = _lastVideoDiffs.asStateFlow()
+
+    private val _activeVideoConfig = MutableStateFlow(
+        VideoConfig(
+            quality = restoredSettings.quality ?: VideoQuality.FHD,
+            fps = restoredSettings.targetFps,
+            bitratePreset = restoredSettings.bitratePreset,
+            stabilization = restoredSettings.stabilization,
+            dynamicRange = restoredSettings.dynamicRange,
+            audioEnabled = restoredSettings.audioEnabled,
+            mirrorFrontCamera = restoredSettings.mirrorFrontVideo,
+        )
+    )
+    val activeVideoConfig = _activeVideoConfig.asStateFlow()
+
+    private val _activePhotoConfig = MutableStateFlow(
+        PhotoConfig(mirrorFrontCamera = restoredSettings.mirrorFrontPhoto)
+    )
+    val activePhotoConfig = _activePhotoConfig.asStateFlow()
+
+    private val _activeColorProfile = MutableStateFlow(ColorProfile.SDR_STANDARD)
+    val activeColorProfile = _activeColorProfile.asStateFlow()
+
+    private val _pauseState = MutableStateFlow(VideoPauseState.ACTIVE)
+    val pauseState = _pauseState.asStateFlow()
+
+    private val pauseController = VideoPauseController()
+    private val photos = PhotoCapture(context)
+    private val recorder = VideoRecorder(context)
+
+    private var owner: LifecycleOwner? = null
+    private var view: PreviewView? = null
+    private var provider: ProcessCameraProvider? = null
+    private var capabilityRepository: CapabilityRepository? = null
+    private var camera: Camera? = null
+    private var photo: ImageCapture? = null
+    private var video: VideoCapture<Recorder>? = null
+    private var analysis: ImageAnalysis? = null
+    private var activeLut: LutConfig? = null
+    private var activeMonitoringConfig: MonitoringConfig = MonitoringConfig()
+    private var lastEffectiveVideoConfig: VideoConfig = VideoConfig()
+    private var lastEffectivePhotoConfig: PhotoConfig = PhotoConfig()
+
+    private val port: CameraSessionPort = object : CameraSessionPort {
+        override val isProviderReady: Boolean get() = provider != null
+
+        override fun loadProvider(onResult: (Result<Unit>) -> Unit) {
+            val future = ProcessCameraProvider.getInstance(context)
+            future.addListener({
+                try {
+                    val p = future.get()
+                    provider = p
+                    val repo = CapabilityRepository(p, context)
+                    capabilityRepository = repo
+                    _deviceCapabilities.value = runCatching { repo.inspectDevice() }.getOrNull()
+                    onResult(Result.success(Unit))
+                } catch (e: Exception) {
+                    onResult(Result.failure(e))
+                }
+            }, executor)
+        }
+
+        @OptIn(ExperimentalCamera2Interop::class)
+        override fun bind(request: BindRequest): BindResult {
+            val p = provider ?: return BindResult.Failed("Camera provider unavailable")
+            val o = owner ?: return BindResult.Failed("No lifecycle owner")
+            val v = view ?: return BindResult.Failed("No preview surface")
+            val repo = capabilityRepository ?: CapabilityRepository(p, context).also { capabilityRepository = it }
+
+            return try {
+                camera?.cameraInfo?.cameraState?.removeObservers(o)
+                manualControls.clear()
+                p.unbindAll()
+                camera = null; photo = null; video = null; analysis = null
+
+                val back = repo.hasBack
+                val front = repo.hasFront
+                val useFront = CameraConfig.resolveFront(request.front, back, front)
+                    ?: return BindResult.Failed("No camera found")
+                val selector = if (useFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                val lensInfo = p.getCameraInfo(selector)
+                val lensCaps = runCatching { repo.inspectLens(lensInfo) }.getOrNull()
+                _currentLensCapabilities.value = lensCaps
+                if (lensCaps != null) {
+                    _lensStops.value = LensSelectorEngine.buildStops(lensCaps)
+                    _highSpeedCapability.value = videoProbes.probeHighSpeed(lensCaps.cameraId)
+                    _openGateCapability.value = videoProbes.probeOpenGate(lensCaps.cameraId)
+                }
+                if (_codecSupport.value.isEmpty()) {
+                    _codecSupport.value = videoProbes.probeCodecs()
+                }
+
+                val previewBuilder = Preview.Builder()
+                // Feed live metered ISO & shutter speed back into manualControls so Auto->Manual
+                // starts smoothly from the real current exposure instead of a hardcoded fallback.
+                Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(
+                    object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(
+                            session: CameraCaptureSession,
+                            captureRequest: CaptureRequest,
+                            result: TotalCaptureResult,
+                        ) {
+                            manualControls.updateMeteredExposure(
+                                iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
+                                shutterNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                            )
+                        }
+                    }
+                )
+                val preview = previewBuilder.build().also { it.surfaceProvider = v.surfaceProvider }
+
+                val qualities = repo.qualities(selector)
+                val quality = CameraConfig.resolveQuality(request.quality, qualities)
+
+                val useCases = mutableListOf<UseCase>(preview)
+                var effectiveQuality = quality
+
+                if (request.mode == Mode.PHOTO) {
+                    val resolvedPhoto = lensCaps?.let {
+                        PhotoEngineRules.resolveConfig(_activePhotoConfig.value, it).effective
+                    } ?: _activePhotoConfig.value
+                    lastEffectivePhotoConfig = resolvedPhoto
+
+                    val imgBuilder = ImageCapture.Builder()
+                        .setTargetRotation(request.rotation)
+                        .setFlashMode(ImageCapture.FLASH_MODE_OFF)
+                    val ratio = when (resolvedPhoto.aspectRatio) {
+                        PhotoAspectRatio.RATIO_4_3 -> AspectRatio.RATIO_4_3
+                        PhotoAspectRatio.RATIO_16_9 -> AspectRatio.RATIO_16_9
+                        PhotoAspectRatio.RATIO_1_1 -> AspectRatio.RATIO_4_3 // sensor crop fallback
+                    }
+                    imgBuilder.setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy(ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO))
+                            .build()
+                    )
+                    imgBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG)
+                    val imgCapture = imgBuilder.build()
+                    photo = imgCapture
+                    useCases += imgCapture
+                } else {
+                    val requestedVideo = _activeVideoConfig.value.let {
+                        if (quality != null) it.copy(quality = quality) else it
+                    }
+                    val resolvedVideo = lensCaps?.let {
+                        VideoEngineRules.resolveConfig(requestedVideo, it).effective
+                    } ?: requestedVideo
+                    lastEffectiveVideoConfig = resolvedVideo
+                    effectiveQuality = resolvedVideo.quality
+
+                    val recBuilder = Recorder.Builder()
+                    effectiveQuality?.let { recBuilder.setQualitySelector(QualitySelector.from(it.toCameraX())) }
+                    resolvedVideo.targetBitrateBps()?.let { recBuilder.setTargetVideoEncodingBitRate(it) }
+
+                    val vidBuilder = VideoCapture.Builder(recBuilder.build())
+                        .setTargetRotation(request.rotation)
+                        .setMirrorMode(
+                            if (resolvedVideo.mirrorFrontCamera) MirrorMode.MIRROR_MODE_ON_FRONT_ONLY
+                            else MirrorMode.MIRROR_MODE_OFF
+                        )
+                    resolvedVideo.fps?.let { fps ->
+                        vidBuilder.setTargetFrameRate(Range(fps, fps))
+                    }
+                    if (resolvedVideo.stabilization != StabilizationMode.OFF) {
+                        vidBuilder.setVideoStabilizationEnabled(true)
+                    }
+                    if (resolvedVideo.dynamicRange != DynamicRangeType.SDR) {
+                        vidBuilder.setDynamicRange(resolvedVideo.dynamicRange.toCameraX())
+                    }
+                    val vidCapture = vidBuilder.build()
+                    video = vidCapture
+                    useCases += vidCapture
+                }
+
+                // Attach off-main-thread monitoring analysis only when enabled and supported.
+                val anyMonitoring = activeMonitoringConfig.anyEnabled ||
+                    monitoring.paradeEnabled ||
+                    monitoring.vectorscopeEnabled
+                monitoring.mirrorHorizontal = useFront
+                val analysisAllowedByCaps = lensCaps == null || MonitoringSupport.check(request.mode, lensCaps).supported
+                val wantAnalysis = anyMonitoring && analysisAllowedByCaps
+                val imageAnalysis = if (wantAnalysis) {
+                    ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .also { it.setAnalyzer(monitoring.executor, monitoring) }
+                } else null
+
+                val bindCases: (List<UseCase>) -> Camera = { cases ->
+                    if (activeLut != null) {
+                        val effect = lutProcessor.createCameraEffect(
+                            bakeIntoVideo = activeLut?.bakeIntoRecording == true,
+                        ) { /* keep camera running if GPU effect fails */ }
+                        val groupBuilder = UseCaseGroup.Builder().addEffect(effect)
+                        cases.forEach { groupBuilder.addUseCase(it) }
+                        p.bindToLifecycle(o, selector, groupBuilder.build())
+                    } else {
+                        p.bindToLifecycle(o, selector, *cases.toTypedArray())
+                    }
+                }
+
+                val bound = if (imageAnalysis != null) {
+                    try {
+                        val c = bindCases(useCases + imageAnalysis)
+                        analysis = imageAnalysis
+                        _monitoringUsingFallback.value = false
+                        c
+                    } catch (_: Exception) {
+                        // Device Camera2 HAL rejected Preview + Video + Analysis;
+                        // fall back cleanly to Preview + Video + PreviewView bitmap scopes!
+                        p.unbindAll()
+                        analysis = null
+                        _monitoringUsingFallback.value = true
+                        bindCases(useCases)
+                    }
+                } else {
+                    analysis = null
+                    _monitoringUsingFallback.value = anyMonitoring
+                    bindCases(useCases)
+                }
+
+                camera = bound
+                if (lensCaps != null) {
+                    manualControls.bind(bound, lensCaps, request.mode)
+                    manualControls.setFlatToneCurve(_activeColorProfile.value == ColorProfile.FLAT_TONE_CURVE)
+                }
+
+                val exposure = bound.cameraInfo.exposureState
+                val expRange = if (exposure.isExposureCompensationSupported) {
+                    exposure.exposureCompensationRange.let { r -> r.lower..r.upper }
+                } else 0..0
+
+                bound.cameraInfo.cameraState.observe(o) { cs ->
+                    engine.onCameraState(cs.type == CameraState.Type.OPEN, cs.error?.code)
+                }
+
+                BindResult.Bound(
+                    BoundCameraInfo(
+                        front = useFront,
+                        canSwitch = front && back,
+                        hasFlash = bound.cameraInfo.hasFlashUnit(),
+                        exposure = exposure.exposureCompensationIndex,
+                        exposureRange = expRange,
+                        qualities = qualities,
+                        quality = effectiveQuality,
+                    )
+                )
+            } catch (e: Exception) {
+                BindResult.Failed("Could not start camera: ${e.message}")
+            }
+        }
+
+        override fun unbindAll() {
+            manualControls.clear()
+            provider?.unbindAll()
+            camera = null; photo = null; video = null; analysis = null
+        }
+
+        override fun clearObservers(ownerChanged: Boolean) {
+            val prev = owner ?: return
+            camera?.cameraInfo?.cameraState?.removeObservers(prev)
+        }
+
+        override fun enableTorch(on: Boolean) {
+            camera?.cameraControl?.enableTorch(on)
+        }
+
+        override fun setFlashMode(on: Boolean) {
+            photo?.flashMode = if (on) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        }
+
+        override fun setExposure(index: Int): Boolean {
+            val ctrl = camera?.cameraControl ?: return false
+            ctrl.setExposureCompensationIndex(index)
+            return true
+        }
+
+        override fun setTargetRotation(rotation: Int, mode: Mode, recordingIdle: Boolean) {
+            photo?.targetRotation = rotation
+            if (recordingIdle) video?.targetRotation = rotation
+        }
+
+        override fun focus(x: Float, y: Float) {
+            val factory = view?.meteringPointFactory ?: return
+            camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(factory.createPoint(x, y)).build())
+        }
+
+        override fun zoomBy(factor: Float) {
+            val zoom = camera?.cameraInfo?.zoomState?.value ?: return
+            camera?.cameraControl?.setZoomRatio((zoom.zoomRatio * factor).coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio))
+        }
+
+        override fun takePhoto(onResult: (uri: String?, error: String?) -> Unit) {
+            val capture = photo ?: return onResult(null, "Photo capture not ready")
+            val cfg = lastEffectivePhotoConfig
+            val mirror = engine.state.front && cfg.mirrorFrontCamera
+            val wrapped: (String?, String?) -> Unit = { uri, err ->
+                if (uri != null) recordSidecarForUri(uri)
+                onResult(uri, err)
+            }
+            when (cfg.format) {
+                PhotoFormat.RAW_DNG -> photos.takeRaw(capture, rawPlusJpeg = false, mirrorHorizontal = mirror, onResult = wrapped)
+                PhotoFormat.RAW_PLUS_JPEG -> photos.takeRaw(capture, rawPlusJpeg = true, mirrorHorizontal = mirror, onResult = wrapped)
+                PhotoFormat.JPEG -> photos.take(capture, mirrorHorizontal = mirror, onResult = wrapped)
+            }
+        }
+
+        override fun startRecording(audio: Boolean, rotation: Int, callbacks: RecordingCallbacks) {
+            val capture = video ?: return callbacks.onFinalized(null, true, CaptureErrorCodes.VIDEO_INVALID_OUTPUT_OPTIONS)
+            capture.targetRotation = rotation
+            pauseController.reset()
+            _pauseState.value = pauseController.pauseState
+            audioEngine.resetMeter()
+
+            recorder.start(capture, audio) { event ->
+                when (event) {
+                    is VideoRecordEvent.Start -> callbacks.onStarted()
+                    is VideoRecordEvent.Pause -> {
+                        pauseController.onPaused(engine.state.recording)
+                        _pauseState.value = pauseController.pauseState
+                    }
+                    is VideoRecordEvent.Resume -> {
+                        pauseController.onResumed(engine.state.recording)
+                        _pauseState.value = pauseController.pauseState
+                    }
+                    is VideoRecordEvent.Status -> {
+                        callbacks.onDurationNanos(event.recordingStats.recordedDurationNanos)
+                        val audioStats = event.recordingStats.audioStats
+                        val muted = audioStats.audioState == AudioStats.AUDIO_STATE_MUTED ||
+                            audioStats.audioState == AudioStats.AUDIO_STATE_DISABLED ||
+                            audioStats.audioState == AudioStats.AUDIO_STATE_ENCODER_ERROR
+                        audioEngine.updateFromCameraXAmplitude(audioStats.audioAmplitude, muted)
+                    }
+                    is VideoRecordEvent.Finalize -> {
+                        pauseController.reset()
+                        _pauseState.value = pauseController.pauseState
+                        val uri = VideoRecorder.savedUri(event)
+                        if (uri != null) {
+                            recordSidecarForUri(uri)
+                            incrementTake()
+                            val requested = lastEffectiveVideoConfig
+                            ioExecutor.execute {
+                                val actual = videoMetadataReader.read(uri)
+                                _lastVideoMetadata.value = actual
+                                _lastVideoDiffs.value = if (actual != null) {
+                                    VideoEngineRules.compareWithActual(requested, actual)
+                                } else emptyList()
+                            }
+                        }
+                        callbacks.onFinalized(uri, event.hasError(), event.error)
+                    }
+                }
+            }
+        }
+
+        override fun stopRecording() {
+            recorder.stop()
+        }
+    }
+
+    private val engine: CameraSessionEngine = CameraSessionEngine(
+        port = port,
+        storageProbe = { freeBytes() },
+        storagePolicy = StoragePolicy(),
+        onStateChange = { _state.value = it },
+        initialState = _state.value,
+    )
+
+    override fun attach(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
+        if (owner === lifecycleOwner && view === previewView) return
+        val ownerChanged = owner != null && owner !== lifecycleOwner
+        if (ownerChanged) {
+            owner?.let { camera?.cameraInfo?.cameraState?.removeObservers(it) }
+        }
+        owner = lifecycleOwner
+        view = previewView
+        audioEngine.startMonitoringDevices()
+        thermalMonitor.start()
+        externalDisplayMonitor.start()
+        engine.attach(ownerChanged)
+    }
+
+    override fun detach(lifecycleOwner: LifecycleOwner) {
+        if (owner === lifecycleOwner) release()
+    }
+
+    override fun retry() = engine.retry()
+
+    override fun onBackground() {
+        engine.onBackground()
+        levelSensor.stop()
+    }
+
+    override fun release() {
+        owner?.let { camera?.cameraInfo?.cameraState?.removeObservers(it) }
+        owner = null; view = null
+        audioEngine.stopMonitoringDevices()
+        thermalMonitor.stop()
+        externalDisplayMonitor.stop()
+        levelSensor.stop()
+        engine.release()
+    }
+
+    fun shutdownExecutors() {
+        remoteServer?.release()
+        remoteServer = null
+        updater.release()
+        monitoring.release()
+        lutProcessor.release()
+        ioExecutor.shutdownNow()
+    }
+
+    override fun setMode(mode: Mode) {
+        engine.setMode(mode)
+        persistCurrentSettings()
+    }
+
+    override fun switchCamera() {
+        engine.switchCamera()
+        persistCurrentSettings()
+    }
+
+    override fun setQuality(q: VideoQuality) {
+        _activeVideoConfig.value = _activeVideoConfig.value.copy(quality = q)
+        engine.setQuality(q)
+        persistCurrentSettings()
+    }
+
+    override fun setRotation(r: Int) {
+        lastRawSensorRotation = r
+        engine.setRotation(OrientationResolver.resolve(r, _orientationLock.value))
+    }
+    override fun toggleFlash() = engine.toggleFlash()
+    override fun setExposure(index: Int) = engine.setExposure(index)
+    override fun focus(x: Float, y: Float) = engine.focus(x, y)
+    override fun zoomBy(factor: Float) = engine.zoomBy(factor)
+    override fun takePhoto() = engine.takePhoto()
+    override fun startRecording(audio: Boolean) = engine.startRecording(audio)
+    override fun stopRecording() = engine.stopRecording()
+
+    // Non-breaking engine control hooks for upcoming UI phases:
+    fun pauseRecording() {
+        if (pauseController.canPause(engine.state.recording)) recorder.pause()
+    }
+
+    fun resumeRecording() {
+        if (pauseController.canResume(engine.state.recording)) recorder.resume()
+    }
+
+    fun updateVideoConfig(config: VideoConfig) {
+        _activeVideoConfig.value = config
+        if (engine.state.mode == Mode.VIDEO && !engine.state.busy) engine.retry()
+        persistCurrentSettings()
+    }
+
+    fun updatePhotoConfig(config: PhotoConfig) {
+        _activePhotoConfig.value = config
+        if (engine.state.mode == Mode.PHOTO && !engine.state.busy) engine.retry()
+    }
+
+    fun setMonitoringConfig(config: MonitoringConfig) {
+        val hadAnalysis = analysis != null
+        activeMonitoringConfig = config
+        monitoring.updateConfig(config)
+        val wantAnalysis = config.anyEnabled || monitoring.paradeEnabled || monitoring.vectorscopeEnabled
+        // Never flicker/rebind when toggling between scopes while ImageAnalysis is already bound
+        // or when fallback bitmap mode is active!
+        if (!wantAnalysis && hadAnalysis && !engine.state.busy) {
+            engine.retry()
+        } else if (wantAnalysis && !hadAnalysis && !_monitoringUsingFallback.value && !engine.state.busy) {
+            engine.retry()
+        }
+    }
+
+    fun setColorProfile(profile: ColorProfile) {
+        val caps = _currentLensCapabilities.value
+        val effective = if (caps != null) ColorEngineRules.resolveProfile(profile, caps) else ColorProfile.SDR_STANDARD
+        _activeColorProfile.value = effective
+        val targetDr = ColorEngineRules.dynamicRangeFor(effective)
+        _activeVideoConfig.value = _activeVideoConfig.value.copy(dynamicRange = targetDr)
+        manualControls.setFlatToneCurve(effective == ColorProfile.FLAT_TONE_CURVE)
+        if (engine.state.mode == Mode.VIDEO && !engine.state.busy) engine.retry()
+        persistCurrentSettings()
+    }
+
+    fun setLut(lut: LutConfig?) {
+        activeLut = lut
+        lutProcessor.setLut(lut)
+        if (!engine.state.busy) engine.retry()
+    }
+
+    fun setSlateInfo(slate: SlateInfo) { _slateInfo.value = slate }
+    fun incrementTake() { _slateInfo.value = _slateInfo.value.nextTake() }
+
+    fun setOrientationLock(mode: OrientationLockMode) {
+        _orientationLock.value = mode
+        engine.setRotation(OrientationResolver.resolve(lastRawSensorRotation, mode))
+    }
+
+    fun setVolumeButtonAction(action: VolumeButtonAction) { _volumeButtonAction.value = action }
+    fun toggleCleanScreen() { _cleanScreen.value = _cleanScreen.value.toggle() }
+
+    fun setColorScopes(parade: Boolean, vectorscope: Boolean) {
+        val hadAnalysis = analysis != null
+        monitoring.paradeEnabled = parade
+        monitoring.vectorscopeEnabled = vectorscope
+        monitoring.clearIfIdle()
+        val wantAnalysis = activeMonitoringConfig.anyEnabled || parade || vectorscope
+        if (!wantAnalysis && hadAnalysis && !engine.state.busy) {
+            engine.retry()
+        } else if (wantAnalysis && !hadAnalysis && !_monitoringUsingFallback.value && !engine.state.busy) {
+            engine.retry()
+        }
+    }
+
+    fun selectLensStop(stop: LensStop) {
+        val zoom = camera?.cameraInfo?.zoomState?.value ?: return
+        camera?.cameraControl?.setZoomRatio(stop.zoomRatio.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio))
+    }
+
+    fun handleVolumeKey(key: HardwareKeyEvent): Boolean {
+        return when (HardwareKeyHandler.resolve(key, _volumeButtonAction.value, engine.state.mode)) {
+            HardwareActionResult.NONE -> false
+            HardwareActionResult.TRIGGER_CAPTURE -> { takePhoto(); true }
+            HardwareActionResult.TOGGLE_RECORD -> {
+                if (engine.state.recording == Recording.IDLE) startRecording(_activeVideoConfig.value.audioEnabled)
+                else stopRecording()
+                true
+            }
+            HardwareActionResult.FOCUS_PULL -> {
+                val now = android.os.SystemClock.elapsedRealtime()
+                manualControls.focusPull.pullAToB(1000L, now)
+                true
+            }
+            HardwareActionResult.ZOOM_IN -> { zoomBy(1.1f); true }
+            HardwareActionResult.ZOOM_OUT -> { zoomBy(0.9f); true }
+        }
+    }
+
+    fun startRemoteServer(authToken: String, port: Int = LanRemoteServer.DEFAULT_PORT): Result<Unit> {
+        remoteServer?.release()
+        val srv = LanRemoteServer(port = port, authToken = authToken) { pkt ->
+            when (pkt.command) {
+                RemoteCommand.START_RECORD -> { startRecording(_activeVideoConfig.value.audioEnabled); "OK|REC_REQ" }
+                RemoteCommand.STOP_RECORD -> { stopRecording(); "OK|STOP_REQ" }
+                RemoteCommand.TAKE_PHOTO -> { takePhoto(); "OK|PHOTO_REQ" }
+                RemoteCommand.SET_MODE_PHOTO -> { setMode(Mode.PHOTO); "OK|PHOTO" }
+                RemoteCommand.SET_MODE_VIDEO -> { setMode(Mode.VIDEO); "OK|VIDEO" }
+                RemoteCommand.SWITCH_CAMERA -> { switchCamera(); "OK|SWITCH" }
+                RemoteCommand.SYNC_START -> { startRecording(_activeVideoConfig.value.audioEnabled); "OK|SYNC_START" }
+                RemoteCommand.SYNC_STOP -> { stopRecording(); "OK|SYNC_STOP" }
+                RemoteCommand.PING -> "PONG"
+            }
+        }
+        remoteServer = srv
+        return srv.start()
+    }
+
+    fun stopRemoteServer() {
+        remoteServer?.release()
+        remoteServer = null
+    }
+
+    fun recordSidecarForUri(uri: String) {
+        val m = manualControls.state.value
+        val caps = _currentLensCapabilities.value
+        clipSidecars.put(
+            ClipSidecarMetadata(
+                uri = uri,
+                slate = _slateInfo.value,
+                cameraId = caps?.cameraId,
+                isFront = engine.state.front,
+                iso = m.iso.value ?: manualControls.lastMeteredIso.value,
+                shutterNs = m.shutterNs.value ?: manualControls.lastMeteredShutterNs.value,
+                wbMode = m.whiteBalanceMode.value ?: WhiteBalanceMode.AUTO,
+                kelvin = if (m.whiteBalanceMode.value == WhiteBalanceMode.MANUAL_KELVIN) manualControls.manualKelvin.value else null,
+                tint = if (m.whiteBalanceMode.value == WhiteBalanceMode.MANUAL_KELVIN) manualControls.tint.value else null,
+                fps = _activeVideoConfig.value.fps?.toFloat(),
+                colorProfile = _activeColorProfile.value,
+                lutTitle = activeLut?.title,
+                codecLabel = _lastVideoMetadata.value?.mimeType,
+            )
+        )
+    }
+
+    fun diagnosticsReport(): String = buildString {
+        append(_deviceCapabilities.value?.let(DiagnosticsFormatter::format) ?: "Capabilities not loaded yet.")
+        if (_codecSupport.value.isNotEmpty()) {
+            appendLine()
+            appendLine()
+            appendLine("=== Video Codecs ===")
+            _codecSupport.value.forEach { c ->
+                appendLine("${c.codec.label}: supported=${c.supported}, 10bit=${c.supports10Bit}${c.note?.let { " ($it)" } ?: ""}")
+            }
+        }
+        _highSpeedCapability.value?.let { hs ->
+            appendLine("High-speed slow motion: supported=${hs.supported}, sizes=${hs.sizes.joinToString().ifEmpty { "none" }}${hs.note?.let { " ($it)" } ?: ""}")
+        }
+        _openGateCapability.value?.let { og ->
+            appendLine("Open-gate full-sensor: supported=${og.supported}, sizes=${og.openGateVideoSizes.joinToString().ifEmpty { "none" }}${og.note?.let { " ($it)" } ?: ""}")
+        }
+    }
+
+    private fun persistCurrentSettings() {
+        val s = engine.state
+        val v = _activeVideoConfig.value
+        settingsStore.save(
+            settingsStore.load().copy(
+                mode = s.mode,
+                front = s.front,
+                quality = s.quality,
+                targetFps = v.fps,
+                bitratePreset = v.bitratePreset,
+                stabilization = v.stabilization,
+                dynamicRange = v.dynamicRange,
+                mirrorFrontVideo = v.mirrorFrontCamera,
+                mirrorFrontPhoto = _activePhotoConfig.value.mirrorFrontCamera,
+                audioEnabled = v.audioEnabled,
+            )
+        )
+    }
+}
