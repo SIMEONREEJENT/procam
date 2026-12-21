@@ -70,11 +70,18 @@ class AndroidAudioEngine(context: Context) {
     fun refreshDevices() {
         val inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
             .filter { it.isSource }
-            .map { info ->
+            .mapNotNull { info ->
+                val mappedType = mapType(info.type)
+                // Filter out internal Android pseudo-inputs (telephony, remote submix, FM, etc.)
+                if (mappedType == AudioInputType.UNKNOWN) return@mapNotNull null
+                val baseName = info.productName?.toString()?.takeIf { it.isNotBlank() } ?: defaultNameFor(info.type)
+                val suffix = if (mappedType == AudioInputType.BUILTIN && !info.address.isNullOrBlank()) {
+                    " (${info.address})"
+                } else ""
                 AudioInputDevice(
                     id = info.id,
-                    name = info.productName?.toString()?.takeIf { it.isNotBlank() } ?: defaultNameFor(info.type),
-                    type = mapType(info.type),
+                    name = "$baseName$suffix",
+                    type = mappedType,
                     sampleRates = info.sampleRates.toList(),
                     channelCounts = info.channelCounts.toList(),
                 )

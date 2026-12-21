@@ -59,7 +59,16 @@ private fun sampleLens(
 class EngineModulesTest {
     @Test fun capabilitiesAndSettingsCodecRoundTrip() {
         val lens = sampleLens()
-        assertEquals(listOf(24, 30, 50, 60), lens.supportedVideoFps()) // 50 is inside 30..60
+        assertEquals(listOf(24, 30), lens.supportedVideoFps()) // only exact fixed ranges [24,24], [30,30]; [30,60] is variable
+
+        val pixel10a = sampleLens(
+            fpsRanges = listOf(
+                FpsRange(15, 15), FpsRange(15, 24), FpsRange(24, 24),
+                FpsRange(15, 30), FpsRange(24, 30), FpsRange(30, 30),
+                FpsRange(15, 60), FpsRange(60, 60),
+            )
+        )
+        assertEquals(listOf(24, 30, 60), pixel10a.supportedVideoFps()) // must NOT claim unsupported fixed 25 or 50!
         assertEquals(listOf(24, 30), lens.supportedVideoFps(Size2D(3840, 2160)))
         assertTrue(lens.isComboSupported(Size2D(1920, 1080), 60))
         assertFalse(lens.isComboSupported(Size2D(3840, 2160), 60))

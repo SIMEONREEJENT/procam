@@ -98,7 +98,10 @@ data class LensCapabilities(
     val supportsImageAnalysisWithVideo: Boolean,
     val imageAnalysisConstraintNote: String? = null,
 ) {
-    /** Frame rates from {24, 25, 30, 50, 60} supported by at least one range (optionally for a given size). */
+    /**
+     * Frame rates from {24, 25, 30, 50, 60} backed by an exact fixed hardware AE FPS range
+     * (e.g. [24, 24], [30, 30], [60, 60]). Variable ranges like [15, 30] do not guarantee fixed 25 fps.
+     */
     fun supportedVideoFps(forSize: Size2D? = null): List<Int> {
         val candidates = listOf(24, 25, 30, 50, 60)
         val ranges = if (forSize == null) {
@@ -107,7 +110,8 @@ data class LensCapabilities(
             resolutionFpsCombos.filter { it.size == forSize }.map { it.fpsRange }
                 .ifEmpty { emptyList() }
         }
-        return candidates.filter { fps -> ranges.any { it.containsExact(fps) } }
+        val fixed = candidates.filter { fps -> ranges.any { it.min == fps && it.max == fps } }
+        return if (fixed.isNotEmpty()) fixed else candidates.filter { fps -> ranges.any { it.containsExact(fps) } }
     }
 
     fun isComboSupported(size: Size2D, fps: Int): Boolean =

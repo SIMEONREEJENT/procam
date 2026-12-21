@@ -174,14 +174,10 @@ object LensSelectorEngine {
         }
         add(LensStop(LensCategory.WIDE, "1x", 1f.coerceIn(minZ, maxZ)))
         if (maxZ >= 2.0f) {
-            val teleRatio = when {
-                maxZ >= 5.0f -> 3.0f
-                maxZ >= 3.0f -> 2.0f
-                else -> 2.0f
-            }.coerceAtMost(maxZ)
-            add(LensStop(LensCategory.TELE, "%.0fx".format(teleRatio), teleRatio))
+            add(LensStop(LensCategory.TELE, "2x", 2.0f.coerceAtMost(maxZ)))
         }
-        if (maxZ >= 5.0f) {
+        // Only add 5x stop when device has >=3 physical lenses (likely optical tele) or high zoom >=10x.
+        if (maxZ >= 5.0f && (caps.physicalLenses.size >= 3 || maxZ >= 10.0f)) {
             add(LensStop(LensCategory.TELE, "5x", 5.0f))
         }
     }

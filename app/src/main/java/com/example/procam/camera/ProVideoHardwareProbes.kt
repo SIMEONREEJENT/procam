@@ -62,7 +62,8 @@ class ProVideoHardwareProbes(private val context: Context) {
     private fun has10BitForMime(encoders: List<MediaCodecInfo>, mime: String): Boolean = encoders.any { info ->
         runCatching {
             val caps = info.getCapabilitiesForType(mime)
-            caps.profileLevels.any { pl ->
+            val has10BitFormat = caps.colorFormats.any { it == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010 }
+            has10BitFormat || caps.profileLevels.any { pl ->
                 mime.equals("video/hevc", ignoreCase = true) &&
                     (pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
                         pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 ||

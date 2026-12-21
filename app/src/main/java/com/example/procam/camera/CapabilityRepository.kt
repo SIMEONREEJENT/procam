@@ -86,6 +86,19 @@ class CapabilityRepository(
                     DynamicRange.DOLBY_VISION_10_BIT -> add(DynamicRangeType.DOLBY_VISION)
                 }
             }
+            // Also check Camera2 dynamic range profiles on API 33+ (some Pixel/OEM builds advertise HLG10 here).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val c2Profiles = c2.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)
+                c2Profiles?.supportedProfiles?.forEach { p ->
+                    when (p) {
+                        android.hardware.camera2.params.DynamicRangeProfiles.HLG10 -> add(DynamicRangeType.HLG10)
+                        android.hardware.camera2.params.DynamicRangeProfiles.HDR10 -> add(DynamicRangeType.HDR10)
+                        android.hardware.camera2.params.DynamicRangeProfiles.HDR10_PLUS -> add(DynamicRangeType.HDR10_PLUS)
+                        android.hardware.camera2.params.DynamicRangeProfiles.DOLBY_VISION_10B_HDR_REF,
+                        android.hardware.camera2.params.DynamicRangeProfiles.DOLBY_VISION_10B_HDR_OEM -> add(DynamicRangeType.DOLBY_VISION)
+                    }
+                }
+            }
         }
         val videoQualities = VideoQuality.entries.filter {
             it.toCameraX() in videoCaps.getSupportedQualities(DynamicRange.SDR)
