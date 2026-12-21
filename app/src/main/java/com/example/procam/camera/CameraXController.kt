@@ -1,11 +1,16 @@
 package com.example.procam.camera
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.os.Build
 import android.util.Range
+import android.util.Size
 import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
@@ -13,6 +18,7 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.*
 import androidx.camera.view.PreviewView
@@ -66,6 +72,10 @@ class CameraXController(private val context: Context) : CameraController {
     val cloudUploadQueue = CloudUploadQueue()
     val timecodeGenerator = TimecodeGenerator()
     val updater = GitHubUpdateChecker(context)
+    val diagnosticLog = DiagnosticLog(maxEntries = 100)
+
+    private val _photoHdrMode = MutableStateFlow(PhotoHdrMode.OFF)
+    val photoHdrMode = _photoHdrMode.asStateFlow()
 
     private val _slateInfo = MutableStateFlow(SlateInfo())
     val slateInfo = _slateInfo.asStateFlow()
@@ -135,6 +145,7 @@ class CameraXController(private val context: Context) : CameraController {
 
     private val pauseController = VideoPauseController()
     private val photos = PhotoCapture(context)
+    private val hdrEngine = AndroidHdrEngine(context, ioExecutor, photos, diagnosticLog)
     private val recorder = VideoRecorder(context)
 
     private var owner: LifecycleOwner? = null
@@ -291,6 +302,15 @@ class CameraXController(private val context: Context) : CameraController {
                 val imageAnalysis = if (wantAnalysis) {
                     ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        // Cap ImageAnalysis resolution to 320x240 so ISP & memory bandwidth drop ~10x
+                        // while giving plenty of detail for 120x160 scopes/zebra/peaking.
+                        .setResolutionSelector(
+                            ResolutionSelector.Builder()
+                                .setResolutionStrategy(
+                                    ResolutionStrategy(Size(320, 240), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                                )
+                                .build()
+                        )
                         .build()
                         .also { it.setAnalyzer(monitoring.executor, monitoring) }
                 } else null
@@ -313,18 +333,21 @@ class CameraXController(private val context: Context) : CameraController {
                         val c = bindCases(useCases + imageAnalysis)
                         analysis = imageAnalysis
                         _monitoringUsingFallback.value = false
+                        diagnosticLog.log("CAM", "Bound ${request.mode} front=$useFront with YUV ImageAnalysis (320x240)")
                         c
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
                         // Device Camera2 HAL rejected Preview + Video + Analysis;
                         // fall back cleanly to Preview + Video + PreviewView bitmap scopes!
                         p.unbindAll()
                         analysis = null
                         _monitoringUsingFallback.value = true
+                        diagnosticLog.log("CAM", "ImageAnalysis rejected (${e.javaClass.simpleName}); using preview fallback")
                         bindCases(useCases)
                     }
                 } else {
                     analysis = null
                     _monitoringUsingFallback.value = anyMonitoring
+                    diagnosticLog.log("CAM", "Bound ${request.mode} front=$useFront (analysis=$anyMonitoring, fallback=$anyMonitoring)")
                     bindCases(useCases)
                 }
 
@@ -405,9 +428,26 @@ class CameraXController(private val context: Context) : CameraController {
             val mirror = engine.state.front && cfg.mirrorFrontCamera
             val wrapped: (String?, String?) -> Unit = { uri, err ->
                 if (uri != null) recordSidecarForUri(uri)
+                diagnosticLog.log("PHOTO", if (uri != null) "Saved $uri" else "Error: $err")
                 onResult(uri, err)
             }
-            when (cfg.format) {
+            val hdr = _photoHdrMode.value
+            val ctrl = camera?.cameraControl
+            if (cfg.format == PhotoFormat.JPEG && hdr == PhotoHdrMode.BRACKET_3 && ctrl != null) {
+                hdrEngine.captureBracket3(
+                    capture = capture,
+                    control = ctrl,
+                    exposureRange = engine.state.exposureRange,
+                    originalExposure = engine.state.exposure,
+                    mirrorHorizontal = mirror,
+                    onResult = wrapped,
+                )
+            } else if (cfg.format == PhotoFormat.JPEG && hdr == PhotoHdrMode.SINGLE_FRAME) {
+                photos.take(capture, mirrorHorizontal = mirror) { uri, err ->
+                    if (uri != null) hdrEngine.processSingleFrameUri(uri) { hdrUri, msg -> wrapped(hdrUri ?: uri, if (hdrUri != null) null else msg) }
+                    else wrapped(null, err)
+                }
+            } else when (cfg.format) {
                 PhotoFormat.RAW_DNG -> photos.takeRaw(capture, rawPlusJpeg = false, mirrorHorizontal = mirror, onResult = wrapped)
                 PhotoFormat.RAW_PLUS_JPEG -> photos.takeRaw(capture, rawPlusJpeg = true, mirrorHorizontal = mirror, onResult = wrapped)
                 PhotoFormat.JPEG -> photos.take(capture, mirrorHorizontal = mirror, onResult = wrapped)
@@ -691,6 +731,50 @@ class CameraXController(private val context: Context) : CameraController {
             )
         )
     }
+
+    fun setPhotoHdrMode(mode: PhotoHdrMode) {
+        _photoHdrMode.value = mode
+        diagnosticLog.log("HDR", "Photo HDR mode set to $mode")
+    }
+
+    fun buildFullDiagnosticBundle(): String = buildString {
+        val snap = monitoring.snapshot.value
+        val bat = batteryMonitor.read()
+        val thermal = thermalMonitor.readCurrent()
+        appendLine("ProCam Diagnostics Bundle")
+        appendLine("Version: v${updater.currentVersionName()} (build ${updater.currentVersionCode()})")
+        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+        appendLine("Mode: ${engine.state.mode} | Front: ${engine.state.front} | Recording: ${engine.state.recording} | Flash: ${engine.state.flashOn}")
+        appendLine("Photo HDR: ${_photoHdrMode.value} | Color: ${_activeColorProfile.value}")
+        appendLine("Thermal: $thermal | Battery: ${bat.percent ?: "?"}% (charging=${bat.charging})")
+        appendLine("Monitoring: fallback=${_monitoringUsingFallback.value} | fps=${snap?.measuredFps?.let { "%.1f".format(it) } ?: "0"} | procMs=${snap?.avgProcessMs?.let { "%.1f".format(it) } ?: "0"} | dropped=${snap?.droppedFrames ?: 0}")
+        appendLine("Audio inputs: ${audioEngine.routing.value.availableDevices.joinToString { "${it.name}(${it.type})" }.ifEmpty { "none" }}")
+        appendLine("Headphones: ${audioEngine.headphones.value.connected} (${audioEngine.headphones.value.outputType})")
+        appendLine("External displays: ${externalDisplayMonitor.displays.value.size}")
+        appendLine()
+        appendLine("=== Hardware Capabilities ===")
+        appendLine(diagnosticsReport())
+        appendLine()
+        appendLine("=== Recent Events ===")
+        appendLine(diagnosticLog.dump())
+    }
+
+    fun copyDiagnosticsToClipboard(ctx: Context): Boolean = runCatching {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("ProCam Diagnostics", buildFullDiagnosticBundle()))
+        true
+    }.getOrDefault(false)
+
+    fun shareDiagnostics(ctx: Context): Boolean = runCatching {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "ProCam Diagnostics v${updater.currentVersionName()} - ${Build.MODEL}")
+            putExtra(Intent.EXTRA_TEXT, buildFullDiagnosticBundle())
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(Intent.createChooser(intent, "Share ProCam diagnostics").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    }.getOrDefault(false)
 
     fun diagnosticsReport(): String = buildString {
         append(_deviceCapabilities.value?.let(DiagnosticsFormatter::format) ?: "Capabilities not loaded yet.")

@@ -10,8 +10,8 @@ android {
         applicationId = "com.example.procam"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("procamVersionCode") as? String)?.toIntOrNull() ?: 3
-        versionName = (project.findProperty("procamVersionName") as? String) ?: "0.3"
+        versionCode = (project.findProperty("procamVersionCode") as? String)?.toIntOrNull() ?: 4
+        versionName = (project.findProperty("procamVersionName") as? String) ?: "0.4"
     }
     buildFeatures { compose = true }
     compileOptions {

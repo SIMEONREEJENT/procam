@@ -3,6 +3,7 @@ package com.example.procam.camera
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.TonemapCurve
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.CaptureRequestOptions
@@ -15,9 +16,11 @@ import kotlinx.coroutines.flow.asStateFlow
  * Applies [ManualControlState], Kelvin/tint WB, and optional flat tone curve to a bound CameraX [Camera]
  * via Camera2 interop (`Camera2CameraControl`).
  *
- * Uses [Camera2OverridePolicy] so AUTO mode leaves CONTROL_AE_MODE, CONTROL_AF_MODE, CONTROL_AWB_MODE,
- * and TONEMAP_MODE unset — preserving CameraX photo flash (CONTROL_AE_MODE_ON_ALWAYS_FLASH) and
- * flash precapture completely.
+ * Optimizations:
+ * - Throttles metered ISO/shutter emissions to ~2 Hz (500ms) so live frames don't recompose UI at 60 fps!
+ * - Deduplicates Camera2 override bundles so identical plans never hit the binder twice.
+ * - Throttles continuous slider writes to ~40ms to keep Camera2 HAL cool and responsive.
+ * - Preserves photo flash by leaving AE/AF/AWB/tonemap unset in AUTO mode ([Camera2OverridePolicy]).
  */
 @OptIn(ExperimentalCamera2Interop::class)
 class Camera2ManualControlAdapter {
@@ -48,36 +51,52 @@ class Camera2ManualControlAdapter {
     private var flatToneCurveRequested = false
     private var previouslyAppliedFlatCurve = false
 
+    private var lastMeterUpdateMs = 0L
+    private var lastHardwareApplyMs = 0L
+    private var lastAppliedPlan: Camera2OverridePlan? = null
+
     fun bind(camera: Camera, caps: LensCapabilities, mode: Mode = currentMode) {
         boundCamera = camera
         currentCaps = caps
         currentMode = mode
+        lastAppliedPlan = null
         val reconciled = ManualControlEngine.reconcileForLens(_state.value, caps)
         _state.value = reconciled
         if (!caps.supportsFlatToneCurve) flatToneCurveRequested = false
-        applyToHardware()
+        applyToHardware(force = true)
     }
 
     fun clear() {
         boundCamera = null
         currentCaps = null
+        lastAppliedPlan = null
         focusPull.cancel()
         smoothZoom.cancel()
         previouslyAppliedFlatCurve = false
     }
 
+    /** Throttled to ~2 Hz so Camera2 CaptureCallback never heats up the phone via 60fps UI recomposition. */
     fun updateMeteredExposure(iso: Int?, shutterNs: Long?) {
-        if (iso != null) _lastMeteredIso.value = iso
-        if (shutterNs != null) _lastMeteredShutterNs.value = shutterNs
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastMeterUpdateMs < METER_UPDATE_INTERVAL_MS) return
+        lastMeterUpdateMs = now
+        if (iso != null && _lastMeteredIso.value != iso) {
+            _lastMeteredIso.value = iso
+        }
+        if (shutterNs != null) {
+            val prev = _lastMeteredShutterNs.value
+            val changed = prev == null || kotlin.math.abs(shutterNs - prev) > prev / 12L
+            if (changed) _lastMeteredShutterNs.value = shutterNs
+        }
     }
 
-    fun setIsoManual(iso: Int) = mutate {
+    fun setIsoManual(iso: Int) = mutate(throttle = true) {
         ManualControlEngine.setIsoManual(it, iso, _lastMeteredShutterNs.value)
     }
 
     fun setIsoAuto() = mutate { ManualControlEngine.setIsoAuto(it) }
 
-    fun setShutterManual(shutterNs: Long) = mutate {
+    fun setShutterManual(shutterNs: Long) = mutate(throttle = true) {
         ManualControlEngine.setShutterManual(it, shutterNs, _lastMeteredIso.value)
     }
 
@@ -90,7 +109,7 @@ class Camera2ManualControlAdapter {
 
     fun setExposureAllAuto() = mutate { ManualControlEngine.setExposureAllAuto(it) }
 
-    fun setManualFocus(diopters: Float) = mutate {
+    fun setManualFocus(diopters: Float) = mutate(throttle = true) {
         _afLocked.value = false
         ManualControlEngine.setManualFocus(it, diopters)
     }
@@ -117,7 +136,7 @@ class Camera2ManualControlAdapter {
         _manualKelvin.value = kelvin.coerceIn(WhiteBalanceKelvinMath.MIN_KELVIN, WhiteBalanceKelvinMath.MAX_KELVIN)
         _tint.value = tint.coerceIn(WhiteBalanceKelvinMath.MIN_TINT, WhiteBalanceKelvinMath.MAX_TINT)
         if (WhiteBalanceMode.MANUAL_KELVIN in _state.value.supportedWbModes) {
-            mutate { ManualControlEngine.setWhiteBalanceMode(it, WhiteBalanceMode.MANUAL_KELVIN) }
+            mutate(throttle = true) { ManualControlEngine.setWhiteBalanceMode(it, WhiteBalanceMode.MANUAL_KELVIN) }
         }
     }
 
@@ -128,17 +147,22 @@ class Camera2ManualControlAdapter {
     fun setFlatToneCurve(enabled: Boolean) {
         val supports = currentCaps?.supportsFlatToneCurve == true
         flatToneCurveRequested = enabled && supports
-        applyToHardware()
+        applyToHardware(force = true)
     }
 
-    private fun mutate(transform: (ManualControlState) -> ManualControlState) {
+    fun flushPendingHardwareState() = applyToHardware(force = true)
+
+    private fun mutate(throttle: Boolean = false, transform: (ManualControlState) -> ManualControlState) {
         val next = transform(_state.value)
         _state.value = next
-        applyToHardware()
+        applyToHardware(force = !throttle)
     }
 
-    private fun applyToHardware() {
+    private fun applyToHardware(force: Boolean) {
         val camera = boundCamera ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastHardwareApplyMs < HARDWARE_APPLY_INTERVAL_MS) return
+
         val supportsFlat = currentCaps?.supportsFlatToneCurve == true
         val plan = Camera2OverridePolicy.build(
             state = _state.value,
@@ -148,6 +172,9 @@ class Camera2ManualControlAdapter {
             manualKelvin = _manualKelvin.value,
             tint = _tint.value,
         )
+        if (!force && plan == lastAppliedPlan) return
+        lastAppliedPlan = plan
+        lastHardwareApplyMs = now
 
         val builder = CaptureRequestOptions.Builder()
 
@@ -190,8 +217,6 @@ class Camera2ManualControlAdapter {
             previouslyAppliedFlatCurve = false
         }
 
-        // Replaces the entire Camera2 interop options bundle; omitted keys revert to CameraX control
-        // (essential so ImageCapture flashMode = FLASH_MODE_ON can trigger CONTROL_AE_MODE_ON_ALWAYS_FLASH).
         Camera2CameraControl.from(camera.cameraControl).setCaptureRequestOptions(builder.build())
     }
 
@@ -205,5 +230,10 @@ class Camera2ManualControlAdapter {
         WhiteBalanceMode.TWILIGHT -> CaptureRequest.CONTROL_AWB_MODE_TWILIGHT
         WhiteBalanceMode.SHADE -> CaptureRequest.CONTROL_AWB_MODE_SHADE
         WhiteBalanceMode.MANUAL_KELVIN -> CaptureRequest.CONTROL_AWB_MODE_OFF
+    }
+
+    companion object {
+        private const val METER_UPDATE_INTERVAL_MS = 500L
+        private const val HARDWARE_APPLY_INTERVAL_MS = 40L
     }
 }

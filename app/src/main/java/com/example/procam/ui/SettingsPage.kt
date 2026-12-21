@@ -118,6 +118,8 @@ fun SettingsPage(
     var remoteToken by remember { mutableStateOf("PROCAM1") }
     var remoteStatus by remember { mutableStateOf<String?>(null) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var diagStatus by remember { mutableStateOf<String?>(null) }
+    val photoHdrMode by controller.photoHdrMode.collectAsState()
 
     val supportedFps = lensCaps?.supportedVideoFps().orEmpty()
     val supportedProfiles = remember(lensCaps) {
@@ -544,6 +546,21 @@ fun SettingsPage(
             }
 
             SettingsRow(
+                label = "Photo HDR",
+                value = photoHdrMode.label,
+                hasChevron = true,
+                onClick = { toggle("photohdr") },
+            )
+            ExpandedChoices(expandedRow == "photohdr") {
+                PhotoHdrMode.entries.forEach { mode ->
+                    ChoiceText(mode.label, photoHdrMode == mode, !uiState.busy) {
+                        controller.setPhotoHdrMode(mode)
+                        expandedRow = null
+                    }
+                }
+            }
+
+            SettingsRow(
                 label = "RAW / DNG",
                 value = if (lensCaps?.raw?.supported == true) "Ready" else "CameraX 1.4 limit",
                 valueColor = if (lensCaps?.raw?.supported == true) Tokens.Accent else Tokens.Muted,
@@ -811,9 +828,18 @@ fun SettingsPage(
                 hasChevron = true,
                 onClick = { showDiagnostics = !showDiagnostics },
             )
+            Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ChoiceText("Copy diagnostics", false) {
+                    diagStatus = if (controller.copyDiagnosticsToClipboard(ctx)) "Copied to clipboard" else "Copy failed"
+                }
+                ChoiceText("Share diagnostics", true) {
+                    diagStatus = if (controller.shareDiagnostics(ctx)) "Opened share sheet" else "Share failed"
+                }
+            }
+            diagStatus?.let { Text(it, color = Tokens.Good, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp)) }
             ExpandedInfo(showDiagnostics) {
                 Text(
-                    controller.diagnosticsReport(),
+                    controller.buildFullDiagnosticBundle(),
                     color = Color(0xFFB8BCC2),
                     fontSize = 10.sp,
                     lineHeight = 14.sp,

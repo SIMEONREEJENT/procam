@@ -131,6 +131,7 @@ private fun BmSliderRow(
     range: ClosedFloatingPointRange<Float>,
     highlighted: Boolean,
     onChange: (Float) -> Unit,
+    onFinish: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
@@ -149,6 +150,7 @@ private fun BmSliderRow(
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
+            onValueChangeFinished = onFinish,
             valueRange = range,
             colors = SliderDefaults.colors(
                 thumbColor = Tokens.Accent,
@@ -178,19 +180,20 @@ fun BmLensPanel(
     val focusRange = m.focusRangeDiopters
     var markA by remember { mutableStateOf(controller.manualControls.focusPull.markA) }
     var markB by remember { mutableStateOf(controller.manualControls.focusPull.markB) }
+    var isPulling by remember { mutableStateOf(controller.manualControls.focusPull.pulling) }
     var dist by remember(m.focusDistanceDiopters.value) { mutableStateOf(m.focusDistanceDiopters.value ?: 0f) }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            if (controller.manualControls.focusPull.pulling) {
-                val d = controller.manualControls.focusPull.sample(android.os.SystemClock.elapsedRealtime())
-                dist = d
-                controller.manualControls.setManualFocus(d)
-                kotlinx.coroutines.delay(16)
-            } else {
-                kotlinx.coroutines.delay(120)
-            }
+    // Runs ONLY while an A/B focus pull is actively moving; zero idle CPU burn.
+    LaunchedEffect(isPulling) {
+        if (!isPulling) return@LaunchedEffect
+        while (controller.manualControls.focusPull.pulling) {
+            val d = controller.manualControls.focusPull.sample(android.os.SystemClock.elapsedRealtime())
+            dist = d
+            controller.manualControls.setManualFocus(d)
+            kotlinx.coroutines.delay(24)
         }
+        controller.manualControls.flushPendingHardwareState()
+        isPulling = false
     }
 
     BmSubMenu(
@@ -249,11 +252,12 @@ fun BmLensPanel(
                     controller.manualControls.focusPull.setMarkB(dist)
                     markB = dist
                 }
-                ProChip("Pull", false, enabled = markA != null && markB != null) {
+                ProChip("Pull", isPulling, enabled = markA != null && markB != null) {
                     val now = android.os.SystemClock.elapsedRealtime()
                     val nearA = kotlin.math.abs(dist - (markA ?: 0f)) < kotlin.math.abs(dist - (markB ?: 0f))
-                    if (nearA) controller.manualControls.focusPull.pullAToB(1200L, now)
+                    val started = if (nearA) controller.manualControls.focusPull.pullAToB(1200L, now)
                     else controller.manualControls.focusPull.pullBToA(1200L, now)
+                    if (started) isPulling = true
                 }
             }
             BmSliderRow(
@@ -397,6 +401,7 @@ fun BmShutterPanel(controller: CameraXController, onClose: () -> Unit) {
                     val ns = kotlin.math.exp(it.toDouble()).toLong().coerceIn(range.minNs, range.maxNs)
                     controller.manualControls.setShutterManual(ns)
                 },
+                onFinish = { controller.manualControls.flushPendingHardwareState() },
             )
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ShutterAnglePreset.entries.forEach { preset ->
@@ -436,6 +441,7 @@ fun BmIsoPanel(
                 range = range.min.toFloat()..range.max.toFloat(),
                 highlighted = m.iso.mode == ControlMode.MANUAL,
                 onChange = { controller.manualControls.setIsoManual(it.roundToInt()) },
+                onFinish = { controller.manualControls.flushPendingHardwareState() },
             )
         } else {
             Text("Manual ISO unavailable on this lens", color = Tokens.Muted, fontSize = 11.sp)
@@ -492,6 +498,7 @@ fun BmWbPanel(controller: CameraXController, onClose: () -> Unit) {
                 range = WhiteBalanceKelvinMath.MIN_KELVIN.toFloat()..WhiteBalanceKelvinMath.MAX_KELVIN.toFloat(),
                 highlighted = currentWb == WhiteBalanceMode.MANUAL_KELVIN,
                 onChange = { controller.manualControls.setWhiteBalanceKelvinAndTint(it.roundToInt(), tint) },
+                onFinish = { controller.manualControls.flushPendingHardwareState() },
             )
             BmSliderRow(
                 label = "Tint ${tint.roundToInt()}",
@@ -499,6 +506,7 @@ fun BmWbPanel(controller: CameraXController, onClose: () -> Unit) {
                 range = WhiteBalanceKelvinMath.MIN_TINT..WhiteBalanceKelvinMath.MAX_TINT,
                 highlighted = tint != 0f,
                 onChange = { controller.manualControls.setWhiteBalanceKelvinAndTint(kelvin, it) },
+                onFinish = { controller.manualControls.flushPendingHardwareState() },
             )
         }
     }

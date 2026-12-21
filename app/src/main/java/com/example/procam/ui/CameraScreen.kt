@@ -94,14 +94,14 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
     val anyMonitoring = monitorConfig.anyEnabled || paradeEnabled || vectorscopeEnabled
 
     // Guaranteed fallback scope sampler when Camera2 HAL rejects Preview + Video + ImageAnalysis.
-    // Captures a tiny bitmap from PreviewView TextureView and analyzes it off the main thread.
-    LaunchedEffect(usingFallback, anyMonitoring, previewViewRef, pro) {
-        if (pro != null && usingFallback && anyMonitoring) {
+    // Pauses automatically when Settings is open to reduce CPU/heat, and samples at a cool ~6 fps.
+    LaunchedEffect(usingFallback, anyMonitoring, previewViewRef, pro, showSettingsPage) {
+        if (pro != null && usingFallback && anyMonitoring && !showSettingsPage) {
             while (true) {
                 val bmp = previewViewRef?.let { pv ->
                     runCatching {
                         val tv = pv.getChildAt(0) as? android.view.TextureView
-                        tv?.getBitmap(120, 160) ?: pv.bitmap
+                        tv?.getBitmap(120, 160)
                     }.getOrNull()
                 }
                 if (bmp != null) {
@@ -110,7 +110,7 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                         bmp.recycle()
                     }
                 }
-                delay(100L) // ~10 fps smooth fallback, zero camera stall
+                delay(160L) // ~6 fps cool & smooth fallback
             }
         }
     }
@@ -266,37 +266,7 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
             }
         }
 
-        // Uniform Blackmagic sub-menu drops straight beneath the top 5-column bar!
-        AnimatedVisibility(
-            visible = !cleanScreen.cleanFeedEnabled && activeDrawer != ActiveDrawer.NONE && activeDrawer != ActiveDrawer.LUT && activeDrawer != ActiveDrawer.AUDIO && activeDrawer != ActiveDrawer.MEDIA && pro != null,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            if (pro != null) {
-                when (activeDrawer) {
-                    ActiveDrawer.LENS -> BmLensPanel(
-                        uiState = s,
-                        controller = pro,
-                        activeLensLabel = activeLensLabel,
-                        onSelectLensLabel = { activeLensLabel = it },
-                        onSwitchCamera = camera::switchCamera,
-                        onOpenSettings = { showSettingsPage = true },
-                        onClose = { activeDrawer = ActiveDrawer.NONE },
-                    )
-                    ActiveDrawer.FPS -> if (s.mode == Mode.VIDEO) {
-                        BmFpsPanel(s, pro, camera::setQuality) { activeDrawer = ActiveDrawer.NONE }
-                    } else {
-                        BmPhotoPanel(s, pro) { activeDrawer = ActiveDrawer.NONE }
-                    }
-                    ActiveDrawer.SHUTTER -> BmShutterPanel(pro) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.ISO -> BmIsoPanel(s, pro, camera::setExposure) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.WB -> BmWbPanel(pro) { activeDrawer = ActiveDrawer.NONE }
-                    else -> Unit
-                }
-            }
-        }
-
-        // 2. FULL-BLEED VIEWFINDER (exact dark gray edge-to-edge frame matching reference!)
+        // 2. FULL-BLEED VIEWFINDER (NEVER resizes when sub-menus open — zero flicker & cool GPU!)
         Box(
             Modifier
                 .weight(1f)
@@ -470,20 +440,64 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     Text("Retry Camera", color = Tokens.Accent)
                 }
             }
-        }
 
-        // Bottom uniform Blackmagic sub-menus (LUT, Audio, Media Browser).
-        AnimatedVisibility(
-            visible = !cleanScreen.cleanFeedEnabled && (activeDrawer == ActiveDrawer.LUT || activeDrawer == ActiveDrawer.AUDIO || activeDrawer == ActiveDrawer.MEDIA) && pro != null,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            if (pro != null) {
-                when (activeDrawer) {
-                    ActiveDrawer.LUT -> BmLutPanel(pro) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.AUDIO -> BmAudioPanel(pro) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.MEDIA -> MediaBrowserSheet(pro) { activeDrawer = ActiveDrawer.NONE }
-                    else -> Unit
+            // Floating overlay dismiss scrim + uniform Blackmagic sub-menus.
+            // Overlaid inside viewfinder so PreviewView NEVER resizes or flickers!
+            if (!cleanScreen.cleanFeedEnabled && activeDrawer != ActiveDrawer.NONE && pro != null) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                        ) { activeDrawer = ActiveDrawer.NONE },
+                )
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !cleanScreen.cleanFeedEnabled && activeDrawer in setOf(ActiveDrawer.LENS, ActiveDrawer.FPS, ActiveDrawer.SHUTTER, ActiveDrawer.ISO, ActiveDrawer.WB) && pro != null,
+                enter = fadeIn(androidx.compose.animation.core.tween(110)),
+                exit = fadeOut(androidx.compose.animation.core.tween(90)),
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                if (pro != null) {
+                    when (activeDrawer) {
+                        ActiveDrawer.LENS -> BmLensPanel(
+                            uiState = s,
+                            controller = pro,
+                            activeLensLabel = activeLensLabel,
+                            onSelectLensLabel = { activeLensLabel = it },
+                            onSwitchCamera = camera::switchCamera,
+                            onOpenSettings = { showSettingsPage = true },
+                            onClose = { activeDrawer = ActiveDrawer.NONE },
+                        )
+                        ActiveDrawer.FPS -> if (s.mode == Mode.VIDEO) {
+                            BmFpsPanel(s, pro, camera::setQuality) { activeDrawer = ActiveDrawer.NONE }
+                        } else {
+                            BmPhotoPanel(s, pro) { activeDrawer = ActiveDrawer.NONE }
+                        }
+                        ActiveDrawer.SHUTTER -> BmShutterPanel(pro) { activeDrawer = ActiveDrawer.NONE }
+                        ActiveDrawer.ISO -> BmIsoPanel(s, pro, camera::setExposure) { activeDrawer = ActiveDrawer.NONE }
+                        ActiveDrawer.WB -> BmWbPanel(pro) { activeDrawer = ActiveDrawer.NONE }
+                        else -> Unit
+                    }
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !cleanScreen.cleanFeedEnabled && activeDrawer in setOf(ActiveDrawer.LUT, ActiveDrawer.AUDIO, ActiveDrawer.MEDIA) && pro != null,
+                enter = fadeIn(androidx.compose.animation.core.tween(110)),
+                exit = fadeOut(androidx.compose.animation.core.tween(90)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                if (pro != null) {
+                    when (activeDrawer) {
+                        ActiveDrawer.LUT -> BmLutPanel(pro) { activeDrawer = ActiveDrawer.NONE }
+                        ActiveDrawer.AUDIO -> BmAudioPanel(pro) { activeDrawer = ActiveDrawer.NONE }
+                        ActiveDrawer.MEDIA -> MediaBrowserSheet(pro) { activeDrawer = ActiveDrawer.NONE }
+                        else -> Unit
+                    }
                 }
             }
         }
