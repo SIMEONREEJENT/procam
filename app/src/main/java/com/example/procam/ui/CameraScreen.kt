@@ -68,7 +68,6 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
     var activeLensLabel by remember { mutableStateOf("Wide") }
 
     val cleanScreen by (pro?.cleanScreen?.collectAsState() ?: remember { mutableStateOf(CleanScreenState()) })
-    val lensStops by (pro?.lensStops?.collectAsState() ?: remember { mutableStateOf(emptyList()) })
     val vCfg by (pro?.activeVideoConfig?.collectAsState() ?: remember { mutableStateOf(VideoConfig()) })
     val pCfg by (pro?.activePhotoConfig?.collectAsState() ?: remember { mutableStateOf(PhotoConfig()) })
     val mState by (pro?.manualControls?.state?.collectAsState() ?: remember { mutableStateOf(ManualControlState()) })
@@ -232,30 +231,30 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                 TopMetricCell(
                     label = "Lens",
                     value = lensDisplay,
-                    highlighted = showSettingsPage || activeDrawer == ActiveDrawer.FOCUS,
+                    highlighted = activeDrawer == ActiveDrawer.LENS,
                     modifier = Modifier.weight(1f),
-                    onClick = { showSettingsPage = true },
+                    onClick = { toggleDrawer(ActiveDrawer.LENS) },
                 )
                 TopMetricCell(
                     label = if (s.mode == Mode.VIDEO) "FPS" else "Ratio",
                     value = fpsDisplay,
-                    highlighted = activeDrawer == ActiveDrawer.VIDEO || activeDrawer == ActiveDrawer.PHOTO,
+                    highlighted = activeDrawer == ActiveDrawer.FPS,
                     modifier = Modifier.weight(1f),
-                    onClick = { toggleDrawer(if (s.mode == Mode.VIDEO) ActiveDrawer.VIDEO else ActiveDrawer.PHOTO) },
+                    onClick = { toggleDrawer(ActiveDrawer.FPS) },
                 )
                 TopMetricCell(
                     label = "Shutter",
                     value = shutterDisplay,
-                    highlighted = mState.shutterNs.mode == ControlMode.MANUAL || activeDrawer == ActiveDrawer.EXPOSURE,
+                    highlighted = mState.shutterNs.mode == ControlMode.MANUAL || activeDrawer == ActiveDrawer.SHUTTER,
                     modifier = Modifier.weight(1f),
-                    onClick = { toggleDrawer(ActiveDrawer.EXPOSURE) },
+                    onClick = { toggleDrawer(ActiveDrawer.SHUTTER) },
                 )
                 TopMetricCell(
                     label = "ISO",
                     value = isoDisplay,
-                    highlighted = mState.iso.mode == ControlMode.MANUAL || activeDrawer == ActiveDrawer.EXPOSURE,
+                    highlighted = mState.iso.mode == ControlMode.MANUAL || activeDrawer == ActiveDrawer.ISO,
                     modifier = Modifier.weight(1f),
-                    onClick = { toggleDrawer(ActiveDrawer.EXPOSURE) },
+                    onClick = { toggleDrawer(ActiveDrawer.ISO) },
                 )
                 TopMetricCell(
                     label = "WB",
@@ -264,6 +263,36 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     modifier = Modifier.weight(1f),
                     onClick = { toggleDrawer(ActiveDrawer.WB) },
                 )
+            }
+        }
+
+        // Uniform Blackmagic sub-menu drops straight beneath the top 5-column bar!
+        AnimatedVisibility(
+            visible = !cleanScreen.cleanFeedEnabled && activeDrawer != ActiveDrawer.NONE && activeDrawer != ActiveDrawer.LUT && activeDrawer != ActiveDrawer.AUDIO && activeDrawer != ActiveDrawer.MEDIA && pro != null,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            if (pro != null) {
+                when (activeDrawer) {
+                    ActiveDrawer.LENS -> BmLensPanel(
+                        uiState = s,
+                        controller = pro,
+                        activeLensLabel = activeLensLabel,
+                        onSelectLensLabel = { activeLensLabel = it },
+                        onSwitchCamera = camera::switchCamera,
+                        onOpenSettings = { showSettingsPage = true },
+                        onClose = { activeDrawer = ActiveDrawer.NONE },
+                    )
+                    ActiveDrawer.FPS -> if (s.mode == Mode.VIDEO) {
+                        BmFpsPanel(s, pro, camera::setQuality) { activeDrawer = ActiveDrawer.NONE }
+                    } else {
+                        BmPhotoPanel(s, pro) { activeDrawer = ActiveDrawer.NONE }
+                    }
+                    ActiveDrawer.SHUTTER -> BmShutterPanel(pro) { activeDrawer = ActiveDrawer.NONE }
+                    ActiveDrawer.ISO -> BmIsoPanel(s, pro, camera::setExposure) { activeDrawer = ActiveDrawer.NONE }
+                    ActiveDrawer.WB -> BmWbPanel(pro) { activeDrawer = ActiveDrawer.NONE }
+                    else -> Unit
+                }
             }
         }
 
@@ -399,40 +428,10 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(4.dp))
                                 .background(Color(0xB3000000))
                                 .clickable { showSettingsPage = true }
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-
-            // Quick lens buttons inside viewfinder bottom-right ONLY if multi-lens exists
-            if (pro != null && lensStops.size > 1 && !cleanScreen.cleanFeedEnabled) {
-                Row(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 10.dp, bottom = 22.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Tokens.PillBg)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    lensStops.forEach { stop ->
-                        val selected = activeLensLabel == stop.label
-                        Text(
-                            stop.label,
-                            color = if (selected) Tokens.Accent else Color.White.copy(alpha = 0.85f),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    activeLensLabel = stop.label
-                                    pro.selectLensStop(stop)
-                                }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
                         )
                     }
                 }
@@ -455,7 +454,7 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .clickable { showSettingsPage = true },
+                        .clickable { toggleDrawer(ActiveDrawer.AUDIO) },
                 )
             }
 
@@ -473,41 +472,18 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
             }
         }
 
-        // Contextual drawer slides smoothly above the tool bar (never squashes viewfinder badly).
+        // Bottom uniform Blackmagic sub-menus (LUT, Audio, Media Browser).
         AnimatedVisibility(
-            visible = !cleanScreen.cleanFeedEnabled && activeDrawer != ActiveDrawer.NONE && pro != null,
+            visible = !cleanScreen.cleanFeedEnabled && (activeDrawer == ActiveDrawer.LUT || activeDrawer == ActiveDrawer.AUDIO || activeDrawer == ActiveDrawer.MEDIA) && pro != null,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically(),
         ) {
             if (pro != null) {
                 when (activeDrawer) {
-                    ActiveDrawer.EXPOSURE -> ExposureDrawer(s, pro, camera::setExposure) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.WB -> WhiteBalanceDrawer(pro) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.FOCUS -> FocusDrawer(pro) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.VIDEO -> VideoConfigDrawer(s, pro, camera::setQuality) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.PHOTO -> PhotoConfigDrawer(s, pro) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.COLOR -> ColorLutDrawer(pro) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.MONITOR -> MonitorDrawer(
-                        config = monitorConfig,
-                        onUpdateConfig = ::updateMonitoring,
-                        parade = paradeEnabled,
-                        vectorscope = vectorscopeEnabled,
-                        onScopes = { p, v ->
-                            paradeEnabled = p
-                            vectorscopeEnabled = v
-                            pro.setColorScopes(p, v)
-                        },
-                        guide = guide,
-                        onGuide = { guide = it },
-                        levelEnabled = levelEnabled,
-                        onLevel = { levelEnabled = it },
-                        controller = pro,
-                        onClose = { activeDrawer = ActiveDrawer.NONE },
-                    )
-                    ActiveDrawer.AUDIO -> AudioDrawer(pro) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.SETTINGS -> SettingsAndDiagnosticsSheet(pro) { activeDrawer = ActiveDrawer.NONE }
+                    ActiveDrawer.LUT -> BmLutPanel(pro) { activeDrawer = ActiveDrawer.NONE }
+                    ActiveDrawer.AUDIO -> BmAudioPanel(pro) { activeDrawer = ActiveDrawer.NONE }
                     ActiveDrawer.MEDIA -> MediaBrowserSheet(pro) { activeDrawer = ActiveDrawer.NONE }
-                    ActiveDrawer.NONE -> Unit
+                    else -> Unit
                 }
             }
         }
@@ -535,8 +511,8 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                 ToolToggleText("Histogram", monitorConfig.histogramEnabled) {
                     updateMonitoring(monitorConfig.copy(histogramEnabled = !monitorConfig.histogramEnabled))
                 }
-                ToolToggleText("LUT", activeDrawer == ActiveDrawer.COLOR) {
-                    toggleDrawer(ActiveDrawer.COLOR)
+                ToolToggleText("LUT", activeDrawer == ActiveDrawer.LUT) {
+                    toggleDrawer(ActiveDrawer.LUT)
                 }
                 ToolToggleText("Grid", guide != CompositionGuide.NONE) {
                     guide = if (guide == CompositionGuide.NONE) CompositionGuide.RULE_OF_THIRDS else CompositionGuide.NONE
