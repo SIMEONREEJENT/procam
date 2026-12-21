@@ -56,6 +56,9 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
     // Default Rule-of-thirds grid ON to match the Blackmagic reference screenshot.
     var guide by remember { mutableStateOf(CompositionGuide.RULE_OF_THIRDS) }
     var levelEnabled by remember { mutableStateOf(false) }
+    var levelMetersEnabled by remember { mutableStateOf(true) }
+    var useSlateNaming by remember { mutableStateOf(false) }
+    var showSettingsPage by remember { mutableStateOf(false) }
     var monitorConfig by remember { mutableStateOf(MonitoringConfig()) }
     var paradeEnabled by remember { mutableStateOf(false) }
     var vectorscopeEnabled by remember { mutableStateOf(false) }
@@ -210,8 +213,9 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
         else -> wb.name.take(5)
     }
 
-    Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
         // 1. EXACT BLACKMAGIC TOP BAR: Lens | FPS | Shutter | ISO | WB
+        Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
         AnimatedVisibility(
             visible = !cleanScreen.cleanFeedEnabled,
             enter = fadeIn(),
@@ -228,9 +232,9 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                 TopMetricCell(
                     label = "Lens",
                     value = lensDisplay,
-                    highlighted = activeDrawer == ActiveDrawer.SETTINGS || activeDrawer == ActiveDrawer.FOCUS,
+                    highlighted = showSettingsPage || activeDrawer == ActiveDrawer.FOCUS,
                     modifier = Modifier.weight(1f),
-                    onClick = { toggleDrawer(ActiveDrawer.SETTINGS) },
+                    onClick = { showSettingsPage = true },
                 )
                 TopMetricCell(
                     label = if (s.mode == Mode.VIDEO) "FPS" else "Ratio",
@@ -390,15 +394,15 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     }
                     if (pro != null) {
                         Text(
-                            "More",
-                            color = if (activeDrawer == ActiveDrawer.MONITOR) Tokens.Accent else Color.White.copy(alpha = 0.78f),
+                            "Settings",
+                            color = if (showSettingsPage) Tokens.Accent else Color.White,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Tokens.PillBg)
-                                .clickable { toggleDrawer(ActiveDrawer.MONITOR) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                .background(Color(0xB3000000))
+                                .clickable { showSettingsPage = true }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -445,13 +449,13 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
             }
 
             // Dual sleek white horizontal audio bars along the bottom edge of the viewfinder (exact reference match!)
-            if (pro != null && !cleanScreen.cleanFeedEnabled) {
+            if (pro != null && levelMetersEnabled && !cleanScreen.cleanFeedEnabled) {
                 DualAudioBars(
                     levelFlow = pro.audioEngine.level,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .clickable { toggleDrawer(ActiveDrawer.AUDIO) },
+                        .clickable { showSettingsPage = true },
                 )
             }
 
@@ -634,6 +638,39 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                         )
                     }
                 }
+            }
+        }
+        }
+        // Full-screen Blackmagic Settings page overlay
+        AnimatedVisibility(
+            visible = showSettingsPage && pro != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            if (pro != null) {
+                SettingsPage(
+                    uiState = s,
+                    controller = pro,
+                    onSetQuality = camera::setQuality,
+                    monitorConfig = monitorConfig,
+                    onUpdateMonitoring = ::updateMonitoring,
+                    paradeEnabled = paradeEnabled,
+                    vectorscopeEnabled = vectorscopeEnabled,
+                    onScopes = { p, v ->
+                        paradeEnabled = p
+                        vectorscopeEnabled = v
+                        pro.setColorScopes(p, v)
+                    },
+                    guide = guide,
+                    onGuide = { guide = it },
+                    levelEnabled = levelEnabled,
+                    onLevel = { levelEnabled = it },
+                    levelMetersEnabled = levelMetersEnabled,
+                    onLevelMeters = { levelMetersEnabled = it },
+                    useSlateNaming = useSlateNaming,
+                    onUseSlateNaming = { useSlateNaming = it },
+                    onClose = { showSettingsPage = false },
+                )
             }
         }
     }
