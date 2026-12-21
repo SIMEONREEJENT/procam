@@ -776,6 +776,32 @@ class CameraXController(private val context: Context) : CameraController {
         true
     }.getOrDefault(false)
 
+    /**
+     * Copies the full diagnostic bundle to clipboard (in case GitHub truncates long URLs)
+     * and opens a pre-filled GitHub Issue draft in the browser. Zero tokens required.
+     */
+    fun openGitHubDiagnosticIssue(ctx: Context): Boolean = runCatching {
+        val full = buildFullDiagnosticBundle()
+        copyDiagnosticsToClipboard(ctx)
+        val repo = UpdateRepoParser.parse(updater.repoSlug.value) ?: UpdateRepo("SIMEONREEJENT", "procam")
+        val title = "Diagnostics: ${Build.MODEL} (v${updater.currentVersionName()})"
+        // Keep query body safely under GitHub/browser URL limits; full copy is already on clipboard.
+        val bodyText = "```\n${full.take(4500)}\n```" +
+            if (full.length > 4500) "\n\n_(Truncated to fit URL — full report is on your clipboard; paste to replace.)_" else ""
+        val uri = android.net.Uri.Builder()
+            .scheme("https")
+            .authority("github.com")
+            .appendPath(repo.owner)
+            .appendPath(repo.name)
+            .appendPath("issues")
+            .appendPath("new")
+            .appendQueryParameter("title", title)
+            .appendQueryParameter("body", bodyText)
+            .build()
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    }.getOrDefault(false)
+
     fun diagnosticsReport(): String = buildString {
         append(_deviceCapabilities.value?.let(DiagnosticsFormatter::format) ?: "Capabilities not loaded yet.")
         if (_codecSupport.value.isNotEmpty()) {

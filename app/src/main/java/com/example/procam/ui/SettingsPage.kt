@@ -828,12 +828,19 @@ fun SettingsPage(
                 hasChevron = true,
                 onClick = { showDiagnostics = !showDiagnostics },
             )
-            Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ChoiceText("Copy diagnostics", false) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChoiceText("Copy", false) {
                     diagStatus = if (controller.copyDiagnosticsToClipboard(ctx)) "Copied to clipboard" else "Copy failed"
                 }
-                ChoiceText("Share diagnostics", true) {
+                ChoiceText("Share", false) {
                     diagStatus = if (controller.shareDiagnostics(ctx)) "Opened share sheet" else "Share failed"
+                }
+                ChoiceText("Report on GitHub", true) {
+                    diagStatus = if (controller.openGitHubDiagnosticIssue(ctx)) "Opened GitHub draft (full report copied)" else "Could not open browser"
                 }
             }
             diagStatus?.let { Text(it, color = Tokens.Good, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp)) }
