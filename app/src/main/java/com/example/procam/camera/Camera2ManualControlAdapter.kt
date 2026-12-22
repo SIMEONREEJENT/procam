@@ -1,9 +1,11 @@
 package com.example.procam.camera
 
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.TonemapCurve
 import android.os.SystemClock
+import android.util.Rational
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.CaptureRequestOptions
@@ -11,15 +13,20 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 
 /**
  * Applies [ManualControlState], Kelvin/tint WB, and optional flat tone curve to a bound CameraX [Camera]
  * via Camera2 interop (`Camera2CameraControl`).
  *
- * Optimizations:
- * - Throttles metered ISO/shutter emissions to ~2 Hz (500ms) so live frames don't recompose UI at 60 fps!
- * - Deduplicates Camera2 override bundles so identical plans never hit the binder twice.
- * - Throttles continuous slider writes to ~40ms to keep Camera2 HAL cool and responsive.
+ * Optimizations & Camera2 correctness:
+ * - Always supplies a valid [CaptureRequest.COLOR_CORRECTION_TRANSFORM] (captured live from AUTO frames,
+ *   falling back to an identity 3x3 matrix) whenever [CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX]
+ *   is enabled — omitting it causes pure black frames on Pixel/Tensor and other HALs.
+ * - Anchors Kelvin/tint RGGB multipliers to the sensor's last valid AUTO WB gains so moving the slider
+ *   produces smooth, natural shifts without a sudden green jump.
+ * - Restores [CaptureRequest.COLOR_CORRECTION_MODE_HIGH_QUALITY] when leaving manual Kelvin.
+ * - Throttles metered ISO/shutter emissions to ~2 Hz (500ms) and slider writes to ~40ms.
  * - Preserves photo flash by leaving AE/AF/AWB/tonemap unset in AUTO mode ([Camera2OverridePolicy]).
  */
 @OptIn(ExperimentalCamera2Interop::class)
@@ -42,6 +49,8 @@ class Camera2ManualControlAdapter {
     private val _tint = MutableStateFlow(0f)
     val tint = _tint.asStateFlow()
 
+    var onDiagnostic: ((String) -> Unit)? = null
+
     val focusPull = FocusPullController()
     val smoothZoom = SmoothZoomController()
 
@@ -50,6 +59,12 @@ class Camera2ManualControlAdapter {
     private var currentMode: Mode = Mode.PHOTO
     private var flatToneCurveRequested = false
     private var previouslyAppliedFlatCurve = false
+    private var previouslyAppliedManualColorCorrection = false
+
+    @Volatile private var meteredColorTransform: ColorSpaceTransform? = null
+    @Volatile private var meteredAutoGains: RgbGains? = null
+    private var frozenReferenceGains: RgbGains? = null
+    private var loggedManualWbSession = false
 
     private var lastMeterUpdateMs = 0L
     private var lastHardwareApplyMs = 0L
@@ -60,6 +75,7 @@ class Camera2ManualControlAdapter {
         currentCaps = caps
         currentMode = mode
         lastAppliedPlan = null
+        loggedManualWbSession = false
         val reconciled = ManualControlEngine.reconcileForLens(_state.value, caps)
         _state.value = reconciled
         if (!caps.supportsFlatToneCurve) flatToneCurveRequested = false
@@ -70,9 +86,14 @@ class Camera2ManualControlAdapter {
         boundCamera = null
         currentCaps = null
         lastAppliedPlan = null
+        meteredColorTransform = null
+        meteredAutoGains = null
+        frozenReferenceGains = null
+        loggedManualWbSession = false
         focusPull.cancel()
         smoothZoom.cancel()
         previouslyAppliedFlatCurve = false
+        previouslyAppliedManualColorCorrection = false
     }
 
     /** Throttled to ~2 Hz so Camera2 CaptureCallback never heats up the phone via 60fps UI recomposition. */
@@ -85,8 +106,29 @@ class Camera2ManualControlAdapter {
         }
         if (shutterNs != null) {
             val prev = _lastMeteredShutterNs.value
-            val changed = prev == null || kotlin.math.abs(shutterNs - prev) > prev / 12L
+            val changed = prev == null || abs(shutterNs - prev) > prev / 12L
             if (changed) _lastMeteredShutterNs.value = shutterNs
+        }
+    }
+
+    /**
+     * Captures the live 3x3 CCM transform and RGGB gains while AWB is running in AUTO mode.
+     * Both are validated so a zero/degenerate matrix from a HAL can never black out the viewfinder.
+     */
+    fun updateMeteredColorCorrection(transform: ColorSpaceTransform?, gains: RggbChannelVector?) {
+        if (_state.value.whiteBalanceMode.value == WhiteBalanceMode.MANUAL_KELVIN &&
+            _state.value.whiteBalanceMode.mode == ControlMode.MANUAL
+        ) {
+            return
+        }
+        if (transform != null && isValidColorTransform(transform)) {
+            meteredColorTransform = transform
+        }
+        if (gains != null) {
+            val candidate = RgbGains(gains.red, gains.greenEven, gains.greenOdd, gains.blue)
+            if (WhiteBalanceKelvinMath.isValid(candidate)) {
+                meteredAutoGains = candidate
+            }
         }
     }
 
@@ -128,13 +170,24 @@ class Camera2ManualControlAdapter {
         }
     }
 
-    fun setWhiteBalanceMode(mode: WhiteBalanceMode) = mutate {
-        ManualControlEngine.setWhiteBalanceMode(it, mode)
+    fun setWhiteBalanceMode(mode: WhiteBalanceMode) {
+        if (mode == WhiteBalanceMode.MANUAL_KELVIN) {
+            if (frozenReferenceGains == null) {
+                frozenReferenceGains = meteredAutoGains
+            }
+        } else {
+            frozenReferenceGains = null
+            loggedManualWbSession = false
+        }
+        mutate { ManualControlEngine.setWhiteBalanceMode(it, mode) }
     }
 
     fun setWhiteBalanceKelvinAndTint(kelvin: Int, tint: Float) {
         _manualKelvin.value = kelvin.coerceIn(WhiteBalanceKelvinMath.MIN_KELVIN, WhiteBalanceKelvinMath.MAX_KELVIN)
         _tint.value = tint.coerceIn(WhiteBalanceKelvinMath.MIN_TINT, WhiteBalanceKelvinMath.MAX_TINT)
+        if (frozenReferenceGains == null) {
+            frozenReferenceGains = meteredAutoGains
+        }
         if (WhiteBalanceMode.MANUAL_KELVIN in _state.value.supportedWbModes) {
             mutate(throttle = true) { ManualControlEngine.setWhiteBalanceMode(it, WhiteBalanceMode.MANUAL_KELVIN) }
         }
@@ -164,6 +217,9 @@ class Camera2ManualControlAdapter {
         if (!force && now - lastHardwareApplyMs < HARDWARE_APPLY_INTERVAL_MS) return
 
         val supportsFlat = currentCaps?.supportsFlatToneCurve == true
+        // Allow manual color correction when the camera reports MANUAL_POST_PROCESSING
+        // or when capabilities haven't reported it as explicitly false (safe fallback: we always pass a valid CCM).
+        val supportsManualCcm = currentCaps?.supportsManualPostProcessing ?: true
         val plan = Camera2OverridePolicy.build(
             state = _state.value,
             supportsFlatToneCurve = supportsFlat,
@@ -171,6 +227,9 @@ class Camera2ManualControlAdapter {
             previouslyHadFlatToneCurve = previouslyAppliedFlatCurve,
             manualKelvin = _manualKelvin.value,
             tint = _tint.value,
+            referenceGains = frozenReferenceGains ?: meteredAutoGains,
+            previouslyHadManualColorCorrection = previouslyAppliedManualColorCorrection,
+            supportsManualPostProcessing = supportsManualCcm,
         )
         if (!force && plan == lastAppliedPlan) return
         lastAppliedPlan = plan
@@ -196,15 +255,44 @@ class Camera2ManualControlAdapter {
         }
         plan.awbLock?.let { builder.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, it) }
 
-        plan.overrideRgbGains?.let { g ->
+        val manualGains = plan.overrideRgbGains
+        if (manualGains != null) {
+            val ccm = meteredColorTransform ?: IDENTITY_COLOR_TRANSFORM
+            val transformSource = if (meteredColorTransform != null) "live" else "identity"
             builder.setCaptureRequestOption(
                 CaptureRequest.COLOR_CORRECTION_MODE,
                 CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX,
             )
+            // Crucial: always supply COLOR_CORRECTION_TRANSFORM alongside TRANSFORM_MATRIX mode,
+            // otherwise HALs apply a zeroed 3x3 matrix and output pure black frames.
+            builder.setCaptureRequestOption(
+                CaptureRequest.COLOR_CORRECTION_TRANSFORM,
+                ccm,
+            )
             builder.setCaptureRequestOption(
                 CaptureRequest.COLOR_CORRECTION_GAINS,
-                RggbChannelVector(g.red, g.greenEven, g.greenOdd, g.blue),
+                RggbChannelVector(
+                    manualGains.red.coerceIn(0.5f, 4.0f),
+                    manualGains.greenEven.coerceIn(0.5f, 2.0f),
+                    manualGains.greenOdd.coerceIn(0.5f, 2.0f),
+                    manualGains.blue.coerceIn(0.5f, 4.0f),
+                ),
             )
+            previouslyAppliedManualColorCorrection = true
+            if (!loggedManualWbSession) {
+                loggedManualWbSession = true
+                onDiagnostic?.invoke(
+                    "WB manual ${_manualKelvin.value}K tint=${_tint.value} ccm=$transformSource " +
+                        "gains=(${"%.2f".format(manualGains.red)},${"%.2f".format(manualGains.greenEven)},${"%.2f".format(manualGains.blue)})"
+                )
+            }
+        } else if (plan.clearColorCorrectionToAuto) {
+            builder.setCaptureRequestOption(
+                CaptureRequest.COLOR_CORRECTION_MODE,
+                CaptureRequest.COLOR_CORRECTION_MODE_HIGH_QUALITY,
+            )
+            previouslyAppliedManualColorCorrection = false
+            loggedManualWbSession = false
         }
 
         if (plan.overrideFlatToneCurve) {
@@ -219,6 +307,18 @@ class Camera2ManualControlAdapter {
 
         Camera2CameraControl.from(camera.cameraControl).setCaptureRequestOptions(builder.build())
     }
+
+    private fun isValidColorTransform(transform: ColorSpaceTransform): Boolean = runCatching {
+        val elements = Array(9) { Rational(0, 1) }
+        transform.copyElements(elements, 0)
+        var diagSum = 0.0
+        for (i in listOf(0, 4, 8)) {
+            val v = elements[i].toDouble()
+            if (!v.isFinite()) return false
+            diagSum += abs(v)
+        }
+        diagSum > 0.25
+    }.getOrDefault(false)
 
     private fun mapAwbMode(mode: WhiteBalanceMode): Int = when (mode) {
         WhiteBalanceMode.AUTO -> CaptureRequest.CONTROL_AWB_MODE_AUTO
@@ -235,5 +335,12 @@ class Camera2ManualControlAdapter {
     companion object {
         private const val METER_UPDATE_INTERVAL_MS = 500L
         private const val HARDWARE_APPLY_INTERVAL_MS = 40L
+        private val IDENTITY_COLOR_TRANSFORM = ColorSpaceTransform(
+            intArrayOf(
+                1, 1, 0, 1, 0, 1,
+                0, 1, 1, 1, 0, 1,
+                0, 1, 0, 1, 1, 1,
+            )
+        )
     }
 }

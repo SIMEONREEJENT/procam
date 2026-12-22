@@ -18,6 +18,7 @@ data class PersistedCameraSettings(
     val gridEnabled: Boolean = false,
     val guide: CompositionGuide = CompositionGuide.NONE,
     val activeProfileName: String? = null,
+    val photoHdrMode: PhotoHdrMode = PhotoHdrMode.OFF,
 )
 
 interface SettingsStore {
@@ -41,6 +42,7 @@ object SettingsCodec {
         put("gridEnabled", s.gridEnabled.toString())
         put("guide", s.guide.name)
         s.activeProfileName?.let { put("activeProfileName", it) }
+        put("photoHdrMode", s.photoHdrMode.name)
     }
 
     fun fromMap(map: Map<String, String>): PersistedCameraSettings = PersistedCameraSettings(
@@ -57,6 +59,7 @@ object SettingsCodec {
         gridEnabled = map["gridEnabled"]?.toBooleanStrictOrNull() ?: false,
         guide = enumOrDefault(map["guide"], CompositionGuide.NONE),
         activeProfileName = map["activeProfileName"],
+        photoHdrMode = enumOrDefault(map["photoHdrMode"], PhotoHdrMode.OFF),
     )
 
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T =

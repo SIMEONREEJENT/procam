@@ -545,19 +545,31 @@ fun SettingsPage(
                 }
             }
 
+            val supportedPhotoHdr = remember(lensCaps) { PhotoHdrMode.supportedModes(lensCaps) }
             SettingsRow(
                 label = "Photo HDR",
                 value = photoHdrMode.label,
                 hasChevron = true,
                 onClick = { toggle("photohdr") },
             )
-            ExpandedChoices(expandedRow == "photohdr") {
-                PhotoHdrMode.entries.forEach { mode ->
-                    ChoiceText(mode.label, photoHdrMode == mode, !uiState.busy) {
-                        controller.setPhotoHdrMode(mode)
-                        expandedRow = null
+            ExpandedInfo(expandedRow == "photohdr") {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    supportedPhotoHdr.forEach { mode ->
+                        ChoiceText(mode.label, photoHdrMode == mode, !uiState.busy) {
+                            controller.setPhotoHdrMode(mode)
+                            expandedRow = null
+                        }
                     }
                 }
+                Text(
+                    buildString {
+                        append("Ultra HDR: ${if (lensCaps?.supportsUltraHdr == true) "Supported" else "Unavailable"}")
+                        append(" · Device HDR: ${if (lensCaps?.supportsExtensionHdr == true) "Supported" else "Unavailable"}")
+                    },
+                    color = Tokens.Muted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
 
             SettingsRow(

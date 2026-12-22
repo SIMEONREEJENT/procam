@@ -338,11 +338,26 @@ fun BmFpsPanel(
 @Composable
 fun BmPhotoPanel(uiState: CameraUiState, controller: CameraXController, onClose: () -> Unit) {
     val pCfg by controller.activePhotoConfig.collectAsState()
+    val hdrMode by controller.photoHdrMode.collectAsState()
+    val lensCaps by controller.currentLensCapabilities.collectAsState()
+    val hdrModes = remember(lensCaps) { PhotoHdrMode.supportedModes(lensCaps) }
+
     BmSubMenu("Photo Format", onClose) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PhotoAspectRatio.entries.forEach { ar ->
                 ProChip(ar.label, pCfg.aspectRatio == ar, !uiState.busy) {
                     controller.updatePhotoConfig(pCfg.copy(aspectRatio = ar))
+                }
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            hdrModes.forEach { mode ->
+                ProChip(
+                    label = if (mode == PhotoHdrMode.OFF) "HDR Off" else mode.label,
+                    selected = hdrMode == mode,
+                    enabled = !uiState.busy,
+                ) {
+                    controller.setPhotoHdrMode(mode)
                 }
             }
         }

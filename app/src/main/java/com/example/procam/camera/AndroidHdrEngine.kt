@@ -3,10 +3,15 @@ package com.example.procam.camera
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import androidx.camera.core.CameraControl
 import androidx.camera.core.ImageCapture
+import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
 
@@ -14,9 +19,9 @@ import java.util.concurrent.Executor
  * Off-main-thread HDR image processing engine using [HdrImageProcessor].
  * - [PhotoHdrMode.SINGLE_FRAME]: applies auto-analyzed shadow-lift + highlight recovery LUT to JPEG.
  * - [PhotoHdrMode.BRACKET_3]: captures 3 EV-bracketed JPEGs (-2, 0, +2 clamped to lens range)
- *   and fuses them using Mertens-style well-exposedness weighting.
+ *   after waiting for AE compensation to settle, and fuses them using Mertens-style weighting.
  *
- * Saves the processed JPEG into MediaStore (Pictures/ProCam).
+ * All callbacks are dispatched on the main thread so [CameraSessionEngine] state stays thread-safe.
  */
 class AndroidHdrEngine(
     private val context: Context,
@@ -24,6 +29,9 @@ class AndroidHdrEngine(
     private val photos: PhotoCapture,
     private val log: DiagnosticLog,
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainExecutor = ContextCompat.getMainExecutor(context)
+
     fun processSingleFrameUri(uriString: String, onDone: (newUri: String?, note: String) -> Unit) {
         ioExecutor.execute {
             val result = runCatching {
@@ -48,7 +56,7 @@ class AndroidHdrEngine(
                 log.log("HDR", "Single-frame failed: ${e.message}")
                 null to "HDR failed: ${e.message}"
             }
-            onDone(result.first, result.second)
+            mainHandler.post { onDone(result.first, result.second) }
         }
     }
 
@@ -84,21 +92,27 @@ class AndroidHdrEngine(
                 fuseUris(capturedUris) { uri, msg -> onResult(uri, msg) }
                 return
             }
-            control.setExposureCompensationIndex(evSteps[index])
-            photos.take(capture, mirrorHorizontal) { uri, err ->
-                if (uri != null) {
-                    capturedUris += uri
-                    takeStep(index + 1)
-                } else {
-                    restoreEv()
-                    log.log("HDR", "Bracket step $index failed: $err")
-                    if (capturedUris.isNotEmpty()) {
-                        processSingleFrameUri(capturedUris.last()) { hdrUri, msg -> onResult(hdrUri ?: capturedUris.last(), msg) }
-                    } else {
-                        onResult(null, err ?: "HDR bracket failed")
+            val future = control.setExposureCompensationIndex(evSteps[index])
+            future.addListener({
+                mainHandler.postDelayed({
+                    photos.take(capture, mirrorHorizontal) { uri, err ->
+                        if (uri != null) {
+                            capturedUris += uri
+                            takeStep(index + 1)
+                        } else {
+                            restoreEv()
+                            log.log("HDR", "Bracket step $index failed: $err")
+                            if (capturedUris.isNotEmpty()) {
+                                processSingleFrameUri(capturedUris.last()) { hdrUri, msg ->
+                                    onResult(hdrUri ?: capturedUris.last(), msg)
+                                }
+                            } else {
+                                onResult(null, err ?: "HDR bracket failed")
+                            }
+                        }
                     }
-                }
-            }
+                }, BRACKET_AE_SETTLE_MS)
+            }, mainExecutor)
         }
         takeStep(0)
     }
@@ -132,7 +146,7 @@ class AndroidHdrEngine(
                 log.log("HDR", "Fusion failed: ${e.message}")
                 uris.lastOrNull() to "HDR fusion failed: ${e.message}"
             }
-            onDone(result.first, result.second)
+            mainHandler.post { onDone(result.first, result.second) }
         }
     }
 
@@ -144,7 +158,23 @@ class AndroidHdrEngine(
         var sample = 1
         while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxDim) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        val decoded = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            ?: return null
+        val rotation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                when (ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            } ?: 0f
+        }.getOrDefault(0f)
+        if (rotation == 0f) return decoded
+        val matrix = Matrix().apply { postRotate(rotation) }
+        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        if (rotated !== decoded) decoded.recycle()
+        return rotated
     }
 
     private fun saveJpegToMediaStore(bitmap: Bitmap, prefix: String): String {
@@ -163,5 +193,6 @@ class AndroidHdrEngine(
     companion object {
         // Capped for fast processing & low heat/memory on mobile GPUs/CPUs (~3.2 MP max).
         private const val MAX_PROCESS_DIM = 2048
+        private const val BRACKET_AE_SETTLE_MS = 250L
     }
 }

@@ -58,6 +58,53 @@ class ProCinemaEnginesTest {
         val daylight = WhiteBalanceKelvinMath.gainsFor(5600, tint = 0f)
         assertTrue(warm.blue > daylight.blue) // tungsten compensation boosts blue
 
+        val ref = RgbGains(red = 2.0f, greenEven = 1.0f, greenOdd = 1.0f, blue = 1.7f)
+        val anchored5600 = WhiteBalanceKelvinMath.combineWithReference(5600, tint = 0f, referenceGains = ref)
+        assertEquals(2.0f, anchored5600.red, 0.01f)
+        assertEquals(1.0f, anchored5600.greenEven, 0.01f)
+        assertEquals(1.7f, anchored5600.blue, 0.01f)
+        val anchored3200 = WhiteBalanceKelvinMath.combineWithReference(3200, tint = 0f, referenceGains = ref)
+        assertTrue(anchored3200.blue > anchored5600.blue)
+        assertTrue(anchored3200.red < anchored5600.red)
+        // Zero/NaN reference falls back safely to non-zero gains.
+        val invalidRef = WhiteBalanceKelvinMath.combineWithReference(5600, 0f, RgbGains(0f, Float.NaN, 1f, 0f))
+        assertTrue(WhiteBalanceKelvinMath.isValid(invalidRef))
+
+        val manualWbState = ManualControlState(
+            whiteBalanceMode = ManualControl(available = true, mode = ControlMode.MANUAL, value = WhiteBalanceMode.MANUAL_KELVIN),
+            supportedWbModes = setOf(WhiteBalanceMode.AUTO, WhiteBalanceMode.MANUAL_KELVIN),
+        )
+        val manualWbPlan = Camera2OverridePolicy.build(
+            state = manualWbState,
+            supportsFlatToneCurve = false,
+            flatToneCurveRequested = false,
+            previouslyHadFlatToneCurve = false,
+            manualKelvin = 4500,
+            referenceGains = ref,
+            supportsManualPostProcessing = true,
+        )
+        assertNotNull(manualWbPlan.overrideRgbGains)
+        assertFalse(manualWbPlan.clearColorCorrectionToAuto)
+
+        val blockedPlan = Camera2OverridePolicy.build(
+            state = manualWbState,
+            supportsFlatToneCurve = false,
+            flatToneCurveRequested = false,
+            previouslyHadFlatToneCurve = false,
+            manualKelvin = 4500,
+            supportsManualPostProcessing = false,
+        )
+        assertNull(blockedPlan.overrideRgbGains)
+
+        val exitPlan = Camera2OverridePolicy.build(
+            state = ManualControlState(whiteBalanceMode = ManualControl(available = true, mode = ControlMode.AUTO, value = WhiteBalanceMode.AUTO)),
+            supportsFlatToneCurve = false,
+            flatToneCurveRequested = false,
+            previouslyHadFlatToneCurve = false,
+            previouslyHadManualColorCorrection = true,
+        )
+        assertTrue(exitPlan.clearColorCorrectionToAuto)
+
         val pull = FocusPullController()
         pull.setMarkA(0f)
         pull.setMarkB(5f)

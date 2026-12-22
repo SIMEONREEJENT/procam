@@ -7,8 +7,22 @@ import kotlin.math.pow
 
 enum class PhotoHdrMode(val label: String) {
     OFF("Off"),
+    ULTRA_HDR("Ultra HDR"),
+    EXTENSION_HDR("Device HDR"),
     SINGLE_FRAME("Tone Map"),
-    BRACKET_3("3-Frame HDR"),
+    BRACKET_3("3-Frame HDR");
+
+    val isHardware: Boolean get() = this == ULTRA_HDR || this == EXTENSION_HDR
+
+    companion object {
+        fun supportedModes(lens: LensCapabilities?): List<PhotoHdrMode> = buildList {
+            add(OFF)
+            if (lens?.supportsUltraHdr == true) add(ULTRA_HDR)
+            if (lens?.supportsExtensionHdr == true) add(EXTENSION_HDR)
+            add(SINGLE_FRAME)
+            add(BRACKET_3)
+        }
+    }
 }
 
 data class HdrToneParams(

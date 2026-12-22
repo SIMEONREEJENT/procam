@@ -49,6 +49,42 @@ object WhiteBalanceKelvinMath {
 
         return RgbGains(red = redGain, greenEven = greenGain, greenOdd = greenGain, blue = blueGain)
     }
+
+    /**
+     * Scales raw Bayer RGGB gains around a captured sensor AUTO reference (normalized so green ≈ 1.0)
+     * and applies Kelvin/tint ratios relative to 5600K daylight so moving the slider stays natural
+     * instead of jumping green on sensors whose native daylight gains are e.g. (2.0, 1.0, 1.0, 1.7).
+     */
+    fun combineWithReference(
+        kelvin: Int,
+        tint: Float = 0f,
+        referenceGains: RgbGains? = null,
+    ): RgbGains {
+        val target = gainsFor(kelvin, tint)
+        val neutral = gainsFor(5600, 0f)
+        val ref = referenceGains?.takeIf { isValid(it) } ?: return target
+
+        val refG = ((ref.greenEven + ref.greenOdd) * 0.5f).coerceAtLeast(0.25f)
+        val nr = (ref.red / refG).coerceIn(0.5f, 4.0f)
+        val nb = (ref.blue / refG).coerceIn(0.5f, 4.0f)
+
+        val multR = (target.red / neutral.red.coerceAtLeast(0.05f))
+        val multB = (target.blue / neutral.blue.coerceAtLeast(0.05f))
+        val multG = (target.greenEven / neutral.greenEven.coerceAtLeast(0.05f))
+
+        return RgbGains(
+            red = (nr * multR).coerceIn(0.5f, 4.0f),
+            greenEven = multG.coerceIn(0.5f, 2.0f),
+            greenOdd = multG.coerceIn(0.5f, 2.0f),
+            blue = (nb * multB).coerceIn(0.5f, 4.0f),
+        )
+    }
+
+    fun isValid(gains: RgbGains): Boolean =
+        gains.red.isFinite() && gains.red > 0.1f &&
+            gains.greenEven.isFinite() && gains.greenEven > 0.1f &&
+            gains.greenOdd.isFinite() && gains.greenOdd > 0.1f &&
+            gains.blue.isFinite() && gains.blue > 0.1f
 }
 
 enum class ShutterAnglePreset(val label: String, val degrees: Float) {

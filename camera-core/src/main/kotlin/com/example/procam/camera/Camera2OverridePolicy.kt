@@ -16,6 +16,7 @@ data class Camera2OverridePlan(
     val overrideWbMode: WhiteBalanceMode?,
     val awbLock: Boolean?,
     val overrideRgbGains: RgbGains?,
+    val clearColorCorrectionToAuto: Boolean = false,
     val overrideFlatToneCurve: Boolean,
     val clearToneCurveToHighQuality: Boolean,
 )
@@ -28,6 +29,9 @@ object Camera2OverridePolicy {
         previouslyHadFlatToneCurve: Boolean,
         manualKelvin: Int? = null,
         tint: Float = 0f,
+        referenceGains: RgbGains? = null,
+        previouslyHadManualColorCorrection: Boolean = false,
+        supportsManualPostProcessing: Boolean = true,
     ): Camera2OverridePlan {
         val manualAe = state.isManualExposureActive
         val manualFocusDist = state.focusDistanceDiopters.value
@@ -37,8 +41,13 @@ object Camera2OverridePolicy {
 
         val wbMode = state.whiteBalanceMode.value ?: WhiteBalanceMode.AUTO
         val manualWb = state.whiteBalanceMode.mode == ControlMode.MANUAL && wbMode != WhiteBalanceMode.AUTO
-        val useKelvinGains = manualWb && wbMode == WhiteBalanceMode.MANUAL_KELVIN && manualKelvin != null
-        val gains = if (useKelvinGains) WhiteBalanceKelvinMath.gainsFor(manualKelvin!!, tint) else null
+        val useKelvinGains = manualWb &&
+            wbMode == WhiteBalanceMode.MANUAL_KELVIN &&
+            manualKelvin != null &&
+            supportsManualPostProcessing
+        val gains = if (useKelvinGains) {
+            WhiteBalanceKelvinMath.combineWithReference(manualKelvin!!, tint, referenceGains)
+        } else null
 
         val useFlatCurve = flatToneCurveRequested && supportsFlatToneCurve
 
@@ -62,6 +71,7 @@ object Camera2OverridePolicy {
                 else -> null
             },
             overrideRgbGains = gains,
+            clearColorCorrectionToAuto = gains == null && previouslyHadManualColorCorrection,
             overrideFlatToneCurve = useFlatCurve,
             clearToneCurveToHighQuality = !useFlatCurve && previouslyHadFlatToneCurve && supportsFlatToneCurve,
         )

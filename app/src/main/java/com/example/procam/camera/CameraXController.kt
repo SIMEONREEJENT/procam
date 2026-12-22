@@ -19,6 +19,8 @@ import androidx.camera.core.*
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.*
 import androidx.camera.view.PreviewView
@@ -74,8 +76,15 @@ class CameraXController(private val context: Context) : CameraController {
     val updater = GitHubUpdateChecker(context)
     val diagnosticLog = DiagnosticLog(maxEntries = 100)
 
-    private val _photoHdrMode = MutableStateFlow(PhotoHdrMode.OFF)
+    init {
+        manualControls.onDiagnostic = { msg -> diagnosticLog.log("WB", msg) }
+    }
+
+    private val _photoHdrMode = MutableStateFlow(restoredSettings.photoHdrMode)
     val photoHdrMode = _photoHdrMode.asStateFlow()
+
+    private val _activeExtensionHdr = MutableStateFlow(false)
+    val activeExtensionHdr = _activeExtensionHdr.asStateFlow()
 
     private val _slateInfo = MutableStateFlow(SlateInfo())
     val slateInfo = _slateInfo.asStateFlow()
@@ -151,6 +160,7 @@ class CameraXController(private val context: Context) : CameraController {
     private var owner: LifecycleOwner? = null
     private var view: PreviewView? = null
     private var provider: ProcessCameraProvider? = null
+    private var extensionsManager: ExtensionsManager? = null
     private var capabilityRepository: CapabilityRepository? = null
     private var camera: Camera? = null
     private var photo: ImageCapture? = null
@@ -160,6 +170,12 @@ class CameraXController(private val context: Context) : CameraController {
     private var activeMonitoringConfig: MonitoringConfig = MonitoringConfig()
     private var lastEffectiveVideoConfig: VideoConfig = VideoConfig()
     private var lastEffectivePhotoConfig: PhotoConfig = PhotoConfig()
+
+    private fun isExtensionHdrAvailable(front: Boolean): Boolean {
+        val ext = extensionsManager ?: return false
+        val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        return runCatching { ext.isExtensionAvailable(selector, ExtensionMode.HDR) }.getOrDefault(false)
+    }
 
     private val port: CameraSessionPort = object : CameraSessionPort {
         override val isProviderReady: Boolean get() = provider != null
@@ -172,7 +188,30 @@ class CameraXController(private val context: Context) : CameraController {
                     provider = p
                     val repo = CapabilityRepository(p, context)
                     capabilityRepository = repo
-                    _deviceCapabilities.value = runCatching { repo.inspectDevice() }.getOrNull()
+                    _deviceCapabilities.value = runCatching { repo.inspectDevice(::isExtensionHdrAvailable) }.getOrNull()
+                    // Query CameraX vendor Extensions asynchronously without blocking initial preview bind.
+                    runCatching {
+                        val extFuture = ExtensionsManager.getInstanceAsync(context, p)
+                        extFuture.addListener({
+                            runCatching {
+                                extensionsManager = extFuture.get()
+                                _deviceCapabilities.value = runCatching { repo.inspectDevice(::isExtensionHdrAvailable) }.getOrNull()
+                                val sel = if (engine.state.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                                runCatching { repo.inspectLens(p.getCameraInfo(sel), ::isExtensionHdrAvailable) }.getOrNull()?.let {
+                                    _currentLensCapabilities.value = it
+                                    diagnosticLog.log("HDR", "Extensions ready: backHDR=${isExtensionHdrAvailable(false)}, frontHDR=${isExtensionHdrAvailable(true)}, ultraHDR=${it.supportsUltraHdr}")
+                                }
+                                if (engine.state.mode == Mode.PHOTO &&
+                                    _photoHdrMode.value == PhotoHdrMode.EXTENSION_HDR &&
+                                    !_activeExtensionHdr.value &&
+                                    isExtensionHdrAvailable(engine.state.front) &&
+                                    !engine.state.busy
+                                ) {
+                                    engine.retry()
+                                }
+                            }
+                        }, executor)
+                    }
                     onResult(Result.success(Unit))
                 } catch (e: Exception) {
                     onResult(Result.failure(e))
@@ -192,14 +231,15 @@ class CameraXController(private val context: Context) : CameraController {
                 manualControls.clear()
                 p.unbindAll()
                 camera = null; photo = null; video = null; analysis = null
+                _activeExtensionHdr.value = false
 
                 val back = repo.hasBack
                 val front = repo.hasFront
                 val useFront = CameraConfig.resolveFront(request.front, back, front)
                     ?: return BindResult.Failed("No camera found")
-                val selector = if (useFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                val lensInfo = p.getCameraInfo(selector)
-                val lensCaps = runCatching { repo.inspectLens(lensInfo) }.getOrNull()
+                val baseSelector = if (useFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                val lensInfo = p.getCameraInfo(baseSelector)
+                val lensCaps = runCatching { repo.inspectLens(lensInfo, ::isExtensionHdrAvailable) }.getOrNull()
                 _currentLensCapabilities.value = lensCaps
                 if (lensCaps != null) {
                     _lensStops.value = LensSelectorEngine.buildStops(lensCaps)
@@ -210,9 +250,22 @@ class CameraXController(private val context: Context) : CameraController {
                     _codecSupport.value = videoProbes.probeCodecs()
                 }
 
+                val requestedPhotoHdr = _photoHdrMode.value
+                val wantExtensionHdr = request.mode == Mode.PHOTO &&
+                    requestedPhotoHdr == PhotoHdrMode.EXTENSION_HDR &&
+                    lensCaps?.supportsExtensionHdr == true
+                val selector = if (wantExtensionHdr) {
+                    runCatching {
+                        extensionsManager?.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.HDR)
+                    }.getOrNull() ?: baseSelector
+                } else {
+                    baseSelector
+                }
+                val usingExtensionHdr = selector !== baseSelector
+
                 val previewBuilder = Preview.Builder()
-                // Feed live metered ISO & shutter speed back into manualControls so Auto->Manual
-                // starts smoothly from the real current exposure instead of a hardcoded fallback.
+                // Feed live metered ISO, shutter speed, and AUTO color correction transform/gains back into
+                // manualControls so Auto->Manual transitions smoothly without black frames or green casts.
                 Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(
                     object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(
@@ -224,12 +277,16 @@ class CameraXController(private val context: Context) : CameraController {
                                 iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
                                 shutterNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
                             )
+                            manualControls.updateMeteredColorCorrection(
+                                transform = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM),
+                                gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS),
+                            )
                         }
                     }
                 )
                 val preview = previewBuilder.build().also { it.surfaceProvider = v.surfaceProvider }
 
-                val qualities = repo.qualities(selector)
+                val qualities = repo.qualities(baseSelector)
                 val quality = CameraConfig.resolveQuality(request.quality, qualities)
 
                 val useCases = mutableListOf<UseCase>(preview)
@@ -254,7 +311,18 @@ class CameraXController(private val context: Context) : CameraController {
                             .setAspectRatioStrategy(AspectRatioStrategy(ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO))
                             .build()
                     )
-                    imgBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG)
+                    val useUltraHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                        requestedPhotoHdr == PhotoHdrMode.ULTRA_HDR &&
+                        lensCaps?.supportsUltraHdr == true &&
+                        !usingExtensionHdr
+                    imgBuilder.setOutputFormat(
+                        if (useUltraHdr) ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR else ImageCapture.OUTPUT_FORMAT_JPEG
+                    )
+                    if (useUltraHdr) {
+                        diagnosticLog.log("HDR", "Photo bound with Ultra HDR (JPEG_R gainmap)")
+                    } else if (usingExtensionHdr) {
+                        diagnosticLog.log("HDR", "Photo bound with CameraX ExtensionMode.HDR")
+                    }
                     val imgCapture = imgBuilder.build()
                     photo = imgCapture
                     useCases += imgCapture
@@ -292,12 +360,13 @@ class CameraXController(private val context: Context) : CameraController {
                     useCases += vidCapture
                 }
 
-                // Attach off-main-thread monitoring analysis only when enabled and supported.
+                // Attach off-main-thread monitoring analysis only when enabled, supported, and not in vendor extension mode.
                 val anyMonitoring = activeMonitoringConfig.anyEnabled ||
                     monitoring.paradeEnabled ||
                     monitoring.vectorscopeEnabled
                 monitoring.mirrorHorizontal = useFront
-                val analysisAllowedByCaps = lensCaps == null || MonitoringSupport.check(request.mode, lensCaps).supported
+                val analysisAllowedByCaps = !usingExtensionHdr &&
+                    (lensCaps == null || MonitoringSupport.check(request.mode, lensCaps).supported)
                 val wantAnalysis = anyMonitoring && analysisAllowedByCaps
                 val imageAnalysis = if (wantAnalysis) {
                     ImageAnalysis.Builder()
@@ -315,22 +384,36 @@ class CameraXController(private val context: Context) : CameraController {
                         .also { it.setAnalyzer(monitoring.executor, monitoring) }
                 } else null
 
-                val bindCases: (List<UseCase>) -> Camera = { cases ->
-                    if (activeLut != null) {
+                val bindCases: (CameraSelector, List<UseCase>, Boolean) -> Camera = { targetSelector, cases, allowEffect ->
+                    if (activeLut != null && allowEffect) {
                         val effect = lutProcessor.createCameraEffect(
                             bakeIntoVideo = activeLut?.bakeIntoRecording == true,
                         ) { /* keep camera running if GPU effect fails */ }
                         val groupBuilder = UseCaseGroup.Builder().addEffect(effect)
                         cases.forEach { groupBuilder.addUseCase(it) }
-                        p.bindToLifecycle(o, selector, groupBuilder.build())
+                        p.bindToLifecycle(o, targetSelector, groupBuilder.build())
                     } else {
-                        p.bindToLifecycle(o, selector, *cases.toTypedArray())
+                        p.bindToLifecycle(o, targetSelector, *cases.toTypedArray())
                     }
                 }
 
-                val bound = if (imageAnalysis != null) {
+                val bound = if (usingExtensionHdr) {
                     try {
-                        val c = bindCases(useCases + imageAnalysis)
+                        val c = bindCases(selector, useCases, false)
+                        analysis = null
+                        _activeExtensionHdr.value = true
+                        _monitoringUsingFallback.value = anyMonitoring
+                        c
+                    } catch (e: Exception) {
+                        diagnosticLog.log("HDR", "ExtensionMode.HDR bind rejected (${e.javaClass.simpleName}); falling back to standard")
+                        p.unbindAll()
+                        _activeExtensionHdr.value = false
+                        _monitoringUsingFallback.value = anyMonitoring
+                        bindCases(baseSelector, useCases, true)
+                    }
+                } else if (imageAnalysis != null) {
+                    try {
+                        val c = bindCases(baseSelector, useCases + imageAnalysis, true)
                         analysis = imageAnalysis
                         _monitoringUsingFallback.value = false
                         diagnosticLog.log("CAM", "Bound ${request.mode} front=$useFront with YUV ImageAnalysis (320x240)")
@@ -342,13 +425,13 @@ class CameraXController(private val context: Context) : CameraController {
                         analysis = null
                         _monitoringUsingFallback.value = true
                         diagnosticLog.log("CAM", "ImageAnalysis rejected (${e.javaClass.simpleName}); using preview fallback")
-                        bindCases(useCases)
+                        bindCases(baseSelector, useCases, true)
                     }
                 } else {
                     analysis = null
                     _monitoringUsingFallback.value = anyMonitoring
                     diagnosticLog.log("CAM", "Bound ${request.mode} front=$useFront (analysis=$anyMonitoring, fallback=$anyMonitoring)")
-                    bindCases(useCases)
+                    bindCases(baseSelector, useCases, true)
                 }
 
                 camera = bound
@@ -733,19 +816,27 @@ class CameraXController(private val context: Context) : CameraController {
     }
 
     fun setPhotoHdrMode(mode: PhotoHdrMode) {
+        val prev = _photoHdrMode.value
         _photoHdrMode.value = mode
         diagnosticLog.log("HDR", "Photo HDR mode set to $mode")
+        persistCurrentSettings()
+        if (engine.state.mode == Mode.PHOTO && !engine.state.busy &&
+            (prev.isHardware || mode.isHardware) && prev != mode
+        ) {
+            engine.retry()
+        }
     }
 
     fun buildFullDiagnosticBundle(): String = buildString {
         val snap = monitoring.snapshot.value
         val bat = batteryMonitor.read()
         val thermal = thermalMonitor.readCurrent()
+        val caps = _currentLensCapabilities.value
         appendLine("ProCam Diagnostics Bundle")
         appendLine("Version: v${updater.currentVersionName()} (build ${updater.currentVersionCode()})")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
         appendLine("Mode: ${engine.state.mode} | Front: ${engine.state.front} | Recording: ${engine.state.recording} | Flash: ${engine.state.flashOn}")
-        appendLine("Photo HDR: ${_photoHdrMode.value} | Color: ${_activeColorProfile.value}")
+        appendLine("Photo HDR: ${_photoHdrMode.value} (ultra=${caps?.supportsUltraHdr}, ext=${caps?.supportsExtensionHdr}, activeExt=${_activeExtensionHdr.value}) | Color: ${_activeColorProfile.value}")
         appendLine("Thermal: $thermal | Battery: ${bat.percent ?: "?"}% (charging=${bat.charging})")
         appendLine("Monitoring: fallback=${_monitoringUsingFallback.value} | fps=${snap?.measuredFps?.let { "%.1f".format(it) } ?: "0"} | procMs=${snap?.avgProcessMs?.let { "%.1f".format(it) } ?: "0"} | dropped=${snap?.droppedFrames ?: 0}")
         appendLine("Audio inputs: ${audioEngine.routing.value.availableDevices.joinToString { "${it.name}(${it.type})" }.ifEmpty { "none" }}")
@@ -835,6 +926,7 @@ class CameraXController(private val context: Context) : CameraController {
                 mirrorFrontVideo = v.mirrorFrontCamera,
                 mirrorFrontPhoto = _activePhotoConfig.value.mirrorFrontCamera,
                 audioEnabled = v.audioEnabled,
+                photoHdrMode = _photoHdrMode.value,
             )
         )
     }

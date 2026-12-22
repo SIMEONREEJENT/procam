@@ -208,7 +208,7 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
     val isoDisplay = isoVal?.toString() ?: "Auto"
     val wbDisplay = when (val wb = mState.whiteBalanceMode.value) {
         WhiteBalanceMode.MANUAL_KELVIN -> "${kelvin}K"
-        WhiteBalanceMode.AUTO, null -> "5600K"
+        WhiteBalanceMode.AUTO, null -> "Auto"
         else -> wb.name.take(5)
     }
 
@@ -378,6 +378,22 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     Modifier.align(Alignment.TopEnd).padding(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (s.mode == Mode.PHOTO && pro != null) {
+                        val activeHdr by pro.photoHdrMode.collectAsState()
+                        if (activeHdr != PhotoHdrMode.OFF) {
+                            Text(
+                                if (activeHdr == PhotoHdrMode.ULTRA_HDR) "UHDR" else "HDR",
+                                color = Tokens.Accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Tokens.PillBg)
+                                    .clickable { toggleDrawer(ActiveDrawer.FPS) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                     if (s.hasFlash) {
                         Text(
                             if (s.flashOn) "FL ON" else "FL",

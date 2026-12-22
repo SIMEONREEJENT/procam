@@ -10,8 +10,8 @@ android {
         applicationId = "com.example.procam"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("procamVersionCode") as? String)?.toIntOrNull() ?: 5
-        versionName = (project.findProperty("procamVersionName") as? String) ?: "0.5"
+        versionCode = (project.findProperty("procamVersionCode") as? String)?.toIntOrNull() ?: 6
+        versionName = (project.findProperty("procamVersionName") as? String) ?: "0.6"
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -23,7 +23,7 @@ android {
 dependencies {
     implementation(project(":camera-core"))
     val camerax = "1.4.1"
-    listOf("core", "camera2", "lifecycle", "video", "view").forEach {
+    listOf("core", "camera2", "lifecycle", "video", "view", "extensions").forEach {
         implementation("androidx.camera:camera-$it:$camerax")
     }
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

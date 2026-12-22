@@ -41,4 +41,32 @@ class HdrAndDiagnosticTest {
         assertTrue(lines[0].contains("two"))
         assertTrue(lines[2].contains("four"))
     }
+
+    @Test fun photoHdrModesFilterByHardwareAndPersist() {
+        val noHw = PhotoHdrMode.supportedModes(null)
+        assertEquals(listOf(PhotoHdrMode.OFF, PhotoHdrMode.SINGLE_FRAME, PhotoHdrMode.BRACKET_3), noHw)
+
+        val pixelLens = LensCapabilities(
+            cameraId = "0", isFront = false, hardwareLevel = HardwareLevel.LEVEL_3,
+            videoQualities = listOf(VideoQuality.UHD), videoResolutions = emptyList(),
+            photoResolutions = emptyList(), fpsRanges = emptyList(), resolutionFpsCombos = emptyList(),
+            stabilizationModes = emptySet(), isoRange = null, shutterRangeNs = null,
+            supportsManualExposure = true, focusDistance = FocusDistanceCapability(false, 0f),
+            whiteBalanceModes = setOf(WhiteBalanceMode.AUTO, WhiteBalanceMode.MANUAL_KELVIN),
+            supportsAeLock = true, supportsAwbLock = true, supportsFlatToneCurve = false,
+            dynamicRanges = setOf(DynamicRangeType.SDR), raw = RawCapability(false, false),
+            hasFlash = true, exposureRange = -6..6, exposureStepEv = 0.5f,
+            minZoom = 0.6f, maxZoom = 8f, physicalLenses = emptyList(),
+            supportsImageAnalysisWithVideo = true,
+            supportsManualPostProcessing = true,
+            supportsUltraHdr = true,
+            supportsExtensionHdr = true,
+        )
+        val all = PhotoHdrMode.supportedModes(pixelLens)
+        assertTrue(PhotoHdrMode.ULTRA_HDR in all)
+        assertTrue(PhotoHdrMode.EXTENSION_HDR in all)
+
+        val encoded = SettingsCodec.toMap(PersistedCameraSettings(photoHdrMode = PhotoHdrMode.ULTRA_HDR))
+        assertEquals(PhotoHdrMode.ULTRA_HDR, SettingsCodec.fromMap(encoded).photoHdrMode)
+    }
 }

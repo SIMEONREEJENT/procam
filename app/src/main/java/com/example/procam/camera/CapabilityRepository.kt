@@ -47,8 +47,8 @@ class CapabilityRepository(
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
-    fun inspectDevice(): DeviceCapabilities {
-        val lenses = provider.availableCameraInfos.map { inspectLens(it) }
+    fun inspectDevice(extensionHdrChecker: ((isFront: Boolean) -> Boolean)? = null): DeviceCapabilities {
+        val lenses = provider.availableCameraInfos.map { inspectLens(it, extensionHdrChecker) }
         return DeviceCapabilities(
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
             sdkInt = Build.VERSION.SDK_INT,
@@ -57,7 +57,10 @@ class CapabilityRepository(
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
-    fun inspectLens(info: CameraInfo): LensCapabilities {
+    fun inspectLens(
+        info: CameraInfo,
+        extensionHdrChecker: ((isFront: Boolean) -> Boolean)? = null,
+    ): LensCapabilities {
         val c2 = Camera2CameraInfo.from(info)
         val cameraId = c2.cameraId
         val manager = context?.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
@@ -168,6 +171,15 @@ class CapabilityRepository(
             ?.let { ShutterRangeNs(it.lower, it.upper) }
         val capabilities = c2.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         val supportsManualSensor = CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in capabilities
+        val supportsManualPostProcessing = CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING in capabilities
+
+        val imageCaps = runCatching { ImageCapture.getImageCaptureCapabilities(info) }.getOrNull()
+        val hasUltraHdrFormat = imageCaps?.supportedOutputFormats?.contains(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR) == true
+        val hasJpegR = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching { map?.getOutputSizes(ImageFormat.JPEG_R)?.isNotEmpty() == true }.getOrDefault(false)
+        } else false
+        val supportsUltraHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && (hasUltraHdrFormat || hasJpegR)
+        val supportsExtensionHdr = extensionHdrChecker?.invoke(isFront) == true
 
         val minFocus = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         val hyperfocal = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_HYPERFOCAL_DISTANCE) ?: 0f
@@ -251,6 +263,9 @@ class CapabilityRepository(
             physicalLenses = physical,
             supportsImageAnalysisWithVideo = supportsAnalysisWithVideo,
             imageAnalysisConstraintNote = analysisNote,
+            supportsManualPostProcessing = supportsManualPostProcessing,
+            supportsUltraHdr = supportsUltraHdr,
+            supportsExtensionHdr = supportsExtensionHdr,
         )
     }
 
