@@ -319,6 +319,9 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                                 } else {
                                     focusPoint = it
                                     camera.focus(it.x, it.y)
+                                    val vw = size.width.toFloat().coerceAtLeast(1f)
+                                    val vh = size.height.toFloat().coerceAtLeast(1f)
+                                    pro?.setBlurFocalPoint(it.x / vw, it.y / vh)
                                 }
                             },
                             onDoubleTap = { pro?.toggleCleanScreen() },
@@ -378,6 +381,20 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     Modifier.align(Alignment.TopEnd).padding(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (pro != null) {
+                        val activeBlur by pro.blurConfig.collectAsState()
+                        Text(
+                            if (activeBlur.isActive) activeBlur.fStopLabel() else "Blur",
+                            color = if (activeBlur.isActive || activeDrawer == ActiveDrawer.BLUR) Tokens.Accent else Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Tokens.PillBg)
+                                .clickable { toggleDrawer(ActiveDrawer.BLUR) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                     if (s.mode == Mode.PHOTO && pro != null) {
                         val activeHdr by pro.photoHdrMode.collectAsState()
                         if (activeHdr != PhotoHdrMode.OFF) {
@@ -502,7 +519,7 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
             }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = !cleanScreen.cleanFeedEnabled && activeDrawer in setOf(ActiveDrawer.LUT, ActiveDrawer.AUDIO, ActiveDrawer.MEDIA) && pro != null,
+                visible = !cleanScreen.cleanFeedEnabled && activeDrawer in setOf(ActiveDrawer.LUT, ActiveDrawer.BLUR, ActiveDrawer.AUDIO, ActiveDrawer.MEDIA) && pro != null,
                 enter = fadeIn(androidx.compose.animation.core.tween(110)),
                 exit = fadeOut(androidx.compose.animation.core.tween(90)),
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -510,6 +527,7 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                 if (pro != null) {
                     when (activeDrawer) {
                         ActiveDrawer.LUT -> BmLutPanel(pro) { activeDrawer = ActiveDrawer.NONE }
+                        ActiveDrawer.BLUR -> BmBlurPanel(s, pro) { activeDrawer = ActiveDrawer.NONE }
                         ActiveDrawer.AUDIO -> BmAudioPanel(pro) { activeDrawer = ActiveDrawer.NONE }
                         ActiveDrawer.MEDIA -> MediaBrowserSheet(pro) { activeDrawer = ActiveDrawer.NONE }
                         else -> Unit

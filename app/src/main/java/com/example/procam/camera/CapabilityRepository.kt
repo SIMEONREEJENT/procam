@@ -47,8 +47,11 @@ class CapabilityRepository(
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
-    fun inspectDevice(extensionHdrChecker: ((isFront: Boolean) -> Boolean)? = null): DeviceCapabilities {
-        val lenses = provider.availableCameraInfos.map { inspectLens(it, extensionHdrChecker) }
+    fun inspectDevice(
+        extensionHdrChecker: ((isFront: Boolean) -> Boolean)? = null,
+        extensionBokehChecker: ((isFront: Boolean) -> Boolean)? = null,
+    ): DeviceCapabilities {
+        val lenses = provider.availableCameraInfos.map { inspectLens(it, extensionHdrChecker, extensionBokehChecker) }
         return DeviceCapabilities(
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
             sdkInt = Build.VERSION.SDK_INT,
@@ -60,6 +63,7 @@ class CapabilityRepository(
     fun inspectLens(
         info: CameraInfo,
         extensionHdrChecker: ((isFront: Boolean) -> Boolean)? = null,
+        extensionBokehChecker: ((isFront: Boolean) -> Boolean)? = null,
     ): LensCapabilities {
         val c2 = Camera2CameraInfo.from(info)
         val cameraId = c2.cameraId
@@ -180,6 +184,7 @@ class CapabilityRepository(
         } else false
         val supportsUltraHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && (hasUltraHdrFormat || hasJpegR)
         val supportsExtensionHdr = extensionHdrChecker?.invoke(isFront) == true
+        val supportsExtensionBokeh = extensionBokehChecker?.invoke(isFront) == true
 
         val minFocus = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         val hyperfocal = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_HYPERFOCAL_DISTANCE) ?: 0f
@@ -266,6 +271,7 @@ class CapabilityRepository(
             supportsManualPostProcessing = supportsManualPostProcessing,
             supportsUltraHdr = supportsUltraHdr,
             supportsExtensionHdr = supportsExtensionHdr,
+            supportsExtensionBokeh = supportsExtensionBokeh,
         )
     }
 

@@ -32,7 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 enum class ActiveDrawer {
-    NONE, LENS, FPS, SHUTTER, ISO, WB, LUT, AUDIO, MEDIA
+    NONE, LENS, FPS, SHUTTER, ISO, WB, LUT, BLUR, AUDIO, MEDIA
 }
 
 private val SubPanelBg = Color(0xFF0A0B0D)
@@ -691,5 +691,76 @@ fun MediaBrowserSheet(controller: CameraXController, onClose: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** Dedicated Portrait Blur (Photo) & Cinematic Blur (Video) sub-menu with manual aperture controls. */
+@Composable
+fun BmBlurPanel(
+    uiState: CameraUiState,
+    controller: CameraXController,
+    onClose: () -> Unit,
+) {
+    val blur by controller.blurConfig.collectAsState()
+    val lensCaps by controller.currentLensCapabilities.collectAsState()
+    val hasDeviceBokeh = lensCaps?.supportsExtensionBokeh == true
+    val activeExtBokeh by controller.activeExtensionBokeh.collectAsState()
+
+    BmSubMenu("Depth & Bokeh (${blur.fStopLabel()})", onClose) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BlurMode.entries.forEach { mode ->
+                ProChip(mode.label, blur.mode == mode, enabled = !uiState.busy) {
+                    controller.setBlurConfig(blur.copy(mode = mode))
+                }
+            }
+            if (blur.mode == BlurMode.CINEMATIC) {
+                ProChip(if (blur.bakeIntoVideo) "Bake On" else "Preview Only", blur.bakeIntoVideo, !uiState.busy) {
+                    controller.setBlurConfig(blur.copy(bakeIntoVideo = !blur.bakeIntoVideo))
+                }
+            }
+            if (blur.mode == BlurMode.PORTRAIT && hasDeviceBokeh) {
+                ProChip(if (blur.preferDeviceBokeh) "Device Bokeh" else "Manual Blur", blur.preferDeviceBokeh, !uiState.busy) {
+                    controller.setBlurConfig(blur.copy(preferDeviceBokeh = !blur.preferDeviceBokeh))
+                }
+            }
+        }
+        if (blur.mode != BlurMode.OFF) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DepthBlurConfig.APERTURE_PRESETS.forEach { preset ->
+                    val isNear = kotlin.math.abs(blur.strength - preset.strength) < 0.08f
+                    ProChip(preset.label, isNear) {
+                        controller.setBlurConfig(blur.copy(strength = preset.strength))
+                    }
+                }
+            }
+            BmSliderRow(
+                label = blur.fStopLabel(),
+                value = blur.strength,
+                range = 0.0f..1.0f,
+                highlighted = blur.isActive,
+                onChange = { controller.setBlurConfig(blur.copy(strength = it)) },
+            )
+            BmSliderRow(
+                label = "Zone ${(blur.focusRadius * 100).roundToInt()}%",
+                value = blur.focusRadius,
+                range = 0.10f..0.50f,
+                highlighted = false,
+                onChange = { controller.setBlurConfig(blur.copy(focusRadius = it)) },
+            )
+            BmSliderRow(
+                label = "Bokeh ${(blur.highlightBoost * 100).roundToInt()}%",
+                value = blur.highlightBoost,
+                range = 0.0f..1.0f,
+                highlighted = blur.highlightBoost > 0.01f,
+                onChange = { controller.setBlurConfig(blur.copy(highlightBoost = it)) },
+            )
+        }
+        val engineNote = when {
+            blur.mode == BlurMode.OFF -> "Tap viewfinder to focus subject when blur is enabled."
+            activeExtBokeh -> "Using hardware CameraX ExtensionMode.BOKEH."
+            blur.mode == BlurMode.CINEMATIC -> "GPU Vogel-disk anamorphic bokeh (single-pass GLES2, early-out sharp zone)."
+            else -> "GPU live preview + CPU half-res separable portrait bokeh on capture."
+        }
+        Text(engineNote, color = Tokens.Muted, fontSize = 11.sp)
     }
 }

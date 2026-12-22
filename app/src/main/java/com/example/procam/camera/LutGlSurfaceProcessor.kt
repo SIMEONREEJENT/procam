@@ -34,6 +34,7 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
     val glExecutor: Executor = Executor { cmd -> glHandler.post(cmd) }
 
     private val lutRef = AtomicReference<LutConfig?>(null)
+    private val blurRef = AtomicReference(DepthBlurConfig())
     private var lutDirty = false
     private var released = false
 
@@ -46,16 +47,39 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
     private var lutTexId = 0
     private var lutSizeUniform = 0f
 
+    // Cached attribute/uniform locations avoid per-frame string lookups on the GL thread.
+    private var aPositionLoc = -1
+    private var aTexCoordLoc = -1
+    private var uTexMatrixLoc = -1
+    private var uTextureLoc = -1
+    private var uLutLoc = -1
+    private var uUseLutLoc = -1
+    private var uLutSizeLoc = -1
+    private var uBlurStrengthLoc = -1
+    private var uFocalPointLoc = -1
+    private var uFocusRadiusLoc = -1
+    private var uEdgeSoftnessLoc = -1
+    private var uAspectLoc = -1
+    private var uAnamorphicLoc = -1
+    private var uHighlightBoostLoc = -1
+    private var uEllipticalScaleLoc = -1
+    private var uBlurStepLoc = -1
+
     private var inputSurfaceTexture: SurfaceTexture? = null
     private var inputSurface: Surface? = null
     private val outputs = mutableMapOf<SurfaceOutput, OutputTarget>()
     private val texMatrix = FloatArray(16)
+    private val outputMatrix = FloatArray(16)
 
     private data class OutputTarget(val surface: Surface, val eglSurface: EGLSurface)
 
     fun setLut(lut: LutConfig?) {
         lutRef.set(lut)
         glHandler.post { lutDirty = true }
+    }
+
+    fun setBlur(config: DepthBlurConfig) {
+        blurRef.set(config.sanitized())
     }
 
     fun createCameraEffect(bakeIntoVideo: Boolean, onError: (Throwable) -> Unit): CameraEffect {
@@ -145,29 +169,50 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             lutDirty = false
         }
         val activeLut = lutRef.get()
+        val blur = blurRef.get()
+        val blurStrength = if (blur.isRealTimeGpuActive) blur.strength else 0f
+
         outputs.forEach { (output, target) ->
+            val w = output.size.width.coerceAtLeast(1)
+            val h = output.size.height.coerceAtLeast(1)
+            output.updateTransformMatrix(outputMatrix, texMatrix)
+
             EGL14.eglMakeCurrent(eglDisplay, target.eglSurface, target.eglSurface, eglContext)
-            GLES20.glViewport(0, 0, output.size.width, output.size.height)
+            GLES20.glViewport(0, 0, w, h)
             GLES20.glUseProgram(program)
 
-            val posLoc = GLES20.glGetAttribLocation(program, "aPosition")
-            val texLoc = GLES20.glGetAttribLocation(program, "aTexCoord")
-            GLES20.glEnableVertexAttribArray(posLoc)
-            GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 0, QUAD_VERTICES)
-            GLES20.glEnableVertexAttribArray(texLoc)
-            GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, QUAD_TEXCOORDS)
+            GLES20.glEnableVertexAttribArray(aPositionLoc)
+            GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, 0, QUAD_VERTICES)
+            GLES20.glEnableVertexAttribArray(aTexCoordLoc)
+            GLES20.glVertexAttribPointer(aTexCoordLoc, 2, GLES20.GL_FLOAT, false, 0, QUAD_TEXCOORDS)
 
-            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uTexMatrix"), 1, false, texMatrix, 0)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uUseLut"), if (activeLut != null && lutSizeUniform >= 2f) 1f else 0f)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uLutSize"), lutSizeUniform)
+            GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, outputMatrix, 0)
+            GLES20.glUniform1f(uUseLutLoc, if (activeLut != null && lutSizeUniform >= 2f) 1f else 0f)
+            GLES20.glUniform1f(uLutSizeLoc, lutSizeUniform)
+
+            GLES20.glUniform1f(uBlurStrengthLoc, blurStrength)
+            GLES20.glUniform2f(uFocalPointLoc, blur.focalX, 1f - blur.focalY)
+            GLES20.glUniform1f(uFocusRadiusLoc, blur.focusRadius)
+            GLES20.glUniform1f(uEdgeSoftnessLoc, blur.edgeSoftness)
+            GLES20.glUniform1f(uAspectLoc, w.toFloat() / h.toFloat())
+            GLES20.glUniform1f(uAnamorphicLoc, blur.anamorphicAspect)
+            GLES20.glUniform1f(uHighlightBoostLoc, blur.highlightBoost)
+            if (blur.mode == BlurMode.CINEMATIC) {
+                GLES20.glUniform2f(uEllipticalScaleLoc, 0.85f, 1.12f)
+            } else {
+                GLES20.glUniform2f(uEllipticalScaleLoc, 1.15f, 0.78f)
+            }
+            val minDim = minOf(w, h).toFloat()
+            val maxPxRadius = (minDim * 0.024f * blurStrength).coerceAtMost(28f)
+            GLES20.glUniform2f(uBlurStepLoc, maxPxRadius / w.toFloat(), maxPxRadius / h.toFloat())
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, inputTexId)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTexture"), 0)
+            GLES20.glUniform1i(uTextureLoc, 0)
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uLut"), 1)
+            GLES20.glUniform1i(uLutLoc, 1)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)
@@ -223,6 +268,23 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
         EGL14.eglMakeCurrent(eglDisplay, eglSurfaceDummy, eglSurfaceDummy, eglContext)
 
         program = compileProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+        aPositionLoc = GLES20.glGetAttribLocation(program, "aPosition")
+        aTexCoordLoc = GLES20.glGetAttribLocation(program, "aTexCoord")
+        uTexMatrixLoc = GLES20.glGetUniformLocation(program, "uTexMatrix")
+        uTextureLoc = GLES20.glGetUniformLocation(program, "uTexture")
+        uLutLoc = GLES20.glGetUniformLocation(program, "uLut")
+        uUseLutLoc = GLES20.glGetUniformLocation(program, "uUseLut")
+        uLutSizeLoc = GLES20.glGetUniformLocation(program, "uLutSize")
+        uBlurStrengthLoc = GLES20.glGetUniformLocation(program, "uBlurStrength")
+        uFocalPointLoc = GLES20.glGetUniformLocation(program, "uFocalPoint")
+        uFocusRadiusLoc = GLES20.glGetUniformLocation(program, "uFocusRadius")
+        uEdgeSoftnessLoc = GLES20.glGetUniformLocation(program, "uEdgeSoftness")
+        uAspectLoc = GLES20.glGetUniformLocation(program, "uAspect")
+        uAnamorphicLoc = GLES20.glGetUniformLocation(program, "uAnamorphic")
+        uHighlightBoostLoc = GLES20.glGetUniformLocation(program, "uHighlightBoost")
+        uEllipticalScaleLoc = GLES20.glGetUniformLocation(program, "uEllipticalScale")
+        uBlurStepLoc = GLES20.glGetUniformLocation(program, "uBlurStep")
+
         val tex = IntArray(2)
         GLES20.glGenTextures(2, tex, 0)
         inputTexId = tex[0]
@@ -290,8 +352,10 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             attribute vec4 aTexCoord;
             uniform mat4 uTexMatrix;
             varying vec2 vTexCoord;
+            varying vec2 vScreenCoord;
             void main() {
                 gl_Position = aPosition;
+                vScreenCoord = aTexCoord.xy;
                 vTexCoord = (uTexMatrix * aTexCoord).xy;
             }
         """
@@ -300,10 +364,21 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
             varying vec2 vTexCoord;
+            varying vec2 vScreenCoord;
             uniform samplerExternalOES uTexture;
             uniform sampler2D uLut;
             uniform float uUseLut;
             uniform float uLutSize;
+            uniform float uBlurStrength;
+            uniform vec2 uFocalPoint;
+            uniform float uFocusRadius;
+            uniform float uEdgeSoftness;
+            uniform float uAspect;
+            uniform float uAnamorphic;
+            uniform float uHighlightBoost;
+            uniform vec2 uEllipticalScale;
+            uniform vec2 uBlurStep;
+
             vec3 applyLut3D(vec3 color) {
                 float n = uLutSize;
                 float slice = color.b * (n - 1.0);
@@ -318,9 +393,42 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
                 vec3 c1 = texture2D(uLut, vec2(u1, v)).rgb;
                 return mix(c0, c1, f);
             }
+
+            vec3 sampleBokeh(vec2 uv, vec3 center, float coc) {
+                // 12-tap golden-angle Vogel disk: creamy cinema bokeh with minimal ALU & texture fetches.
+                float rMax = coc;
+                vec3 acc = center;
+                float wSum = 1.0;
+                float goldenAngle = 2.3999632;
+                for (int i = 1; i <= 12; i++) {
+                    float fi = float(i);
+                    float normR = sqrt(fi / 12.0) * rMax;
+                    float theta = fi * goldenAngle;
+                    vec2 offset = vec2(cos(theta), sin(theta) * uAnamorphic) * uBlurStep * normR;
+                    vec2 sampleUv = clamp(uv + offset, vec2(0.001), vec2(0.999));
+                    vec3 s = texture2D(uTexture, sampleUv).rgb;
+                    float lum = dot(s, vec3(0.299, 0.587, 0.114));
+                    float w = 1.0 + uHighlightBoost * (lum * lum * lum) * 3.0;
+                    acc += s * w;
+                    wSum += w;
+                }
+                return acc / wSum;
+            }
+
             void main() {
                 vec4 src = texture2D(uTexture, vTexCoord);
-                vec3 outColor = uUseLut > 0.5 ? applyLut3D(clamp(src.rgb, 0.0, 1.0)) : src.rgb;
+                vec3 color = src.rgb;
+                if (uBlurStrength > 0.01) {
+                    vec2 d = (vScreenCoord - uFocalPoint) * vec2(uAspect * uEllipticalScale.x, uEllipticalScale.y);
+                    float dist = length(d);
+                    float coc = smoothstep(uFocusRadius, uFocusRadius + uEdgeSoftness, dist) * uBlurStrength;
+                    // Early-out keeps the sharp subject zone at 1 texture fetch (cool GPU & fast FPS).
+                    if (coc > 0.02) {
+                        vec3 blurred = sampleBokeh(vTexCoord, src.rgb, coc);
+                        color = mix(src.rgb, blurred, coc);
+                    }
+                }
+                vec3 outColor = uUseLut > 0.5 ? applyLut3D(clamp(color, 0.0, 1.0)) : color;
                 gl_FragColor = vec4(outColor, src.a);
             }
         """

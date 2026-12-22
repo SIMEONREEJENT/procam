@@ -115,7 +115,15 @@ fun SettingsPage(
     var tcMode by remember { mutableStateOf(controller.timecodeGenerator.mode) }
     var tcRate by remember { mutableStateOf(controller.timecodeGenerator.rate) }
     var remoteRunning by remember { mutableStateOf(false) }
-    var remoteToken by remember { mutableStateOf("PROCAM1") }
+    var remoteToken by remember {
+        mutableStateOf(
+            buildString {
+                val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+                val rng = java.security.SecureRandom()
+                repeat(8) { append(chars[rng.nextInt(chars.length)]) }
+            }
+        )
+    }
     var remoteStatus by remember { mutableStateOf<String?>(null) }
     var showDiagnostics by remember { mutableStateOf(false) }
     var diagStatus by remember { mutableStateOf<String?>(null) }
@@ -565,6 +573,7 @@ fun SettingsPage(
                     buildString {
                         append("Ultra HDR: ${if (lensCaps?.supportsUltraHdr == true) "Supported" else "Unavailable"}")
                         append(" · Device HDR: ${if (lensCaps?.supportsExtensionHdr == true) "Supported" else "Unavailable"}")
+                        append(" · Device Bokeh: ${if (lensCaps?.supportsExtensionBokeh == true) "Supported" else "Synthetic GPU/CPU"}")
                     },
                     color = Tokens.Muted,
                     fontSize = 11.sp,
@@ -723,6 +732,21 @@ fun SettingsPage(
                 onClick = { toggle("remote") },
             )
             ExpandedInfo(expandedRow == "remote") {
+                OutlinedTextField(
+                    value = remoteToken,
+                    onValueChange = { if (it.length <= 24) remoteToken = it.trim() },
+                    label = { Text("Session token", fontSize = 11.sp, color = Tokens.Muted) },
+                    singleLine = true,
+                    enabled = !remoteRunning,
+                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp, color = Color.White),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Tokens.Accent,
+                        unfocusedBorderColor = DividerColor,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                    ),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     ChoiceText(if (remoteRunning) "Stop server" else "Start server", remoteRunning) {
                         if (remoteRunning) {

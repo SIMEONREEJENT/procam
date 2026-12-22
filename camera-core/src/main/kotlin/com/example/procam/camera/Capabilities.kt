@@ -100,6 +100,7 @@ data class LensCapabilities(
     val supportsManualPostProcessing: Boolean = false,
     val supportsUltraHdr: Boolean = false,
     val supportsExtensionHdr: Boolean = false,
+    val supportsExtensionBokeh: Boolean = false,
 ) {
     /**
      * Frame rates from {24, 25, 30, 50, 60} backed by an exact fixed hardware AE FPS range
@@ -163,7 +164,7 @@ object DiagnosticsFormatter {
             appendLine("AE lock / AWB lock: ${lens.supportsAeLock} / ${lens.supportsAwbLock}")
             appendLine("Manual post-processing (WB gains/CCM): ${lens.supportsManualPostProcessing}")
             appendLine("Flat tone curve: ${lens.supportsFlatToneCurve}")
-            appendLine("Photo HDR: UltraHDR=${lens.supportsUltraHdr}, ExtensionHDR=${lens.supportsExtensionHdr}")
+            appendLine("Photo HDR: UltraHDR=${lens.supportsUltraHdr}, ExtensionHDR=${lens.supportsExtensionHdr}, ExtensionBokeh=${lens.supportsExtensionBokeh}")
             appendLine("RAW/DNG: ${if (lens.raw.supported) "yes (RAW+JPEG: ${lens.raw.supportsRawPlusJpeg})" else "no"}${lens.raw.note?.let { " ($it)" } ?: ""}")
             appendLine("Zoom: ${lens.minZoom}x..${lens.maxZoom}x, Flash: ${lens.hasFlash}, EV: ${lens.exposureRange} (step ${lens.exposureStepEv})")
             appendLine("Analysis+Video monitoring: ${lens.supportsImageAnalysisWithVideo}${lens.imageAnalysisConstraintNote?.let { " ($it)" } ?: ""}")

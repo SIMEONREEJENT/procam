@@ -131,6 +131,10 @@ class GitHubUpdateChecker(private val context: Context) {
     }
 
     fun downloadAndInstall(release: ReleaseInfo, optionalToken: String? = null) {
+        if (!release.downloadUrl.startsWith("https://", ignoreCase = true)) {
+            _state.value = UpdateUiState.Error("Refused non-HTTPS update download URL")
+            return
+        }
         _state.value = UpdateUiState.Downloading(release, 0)
         executor.execute {
             val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
@@ -139,13 +143,18 @@ class GitHubUpdateChecker(private val context: Context) {
 
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(release.downloadUrl).openConnection() as HttpURLConnection).apply {
+                val url = URL(release.downloadUrl)
+                val isGitHubHost = url.host.equals("github.com", ignoreCase = true) ||
+                    url.host.equals("api.github.com", ignoreCase = true)
+                conn = (url.openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
                     connectTimeout = 15_000
                     readTimeout = 30_000
                     setRequestProperty("User-Agent", "ProCam-Android/${currentVersionName()}")
-                    optionalToken?.takeIf { it.isNotBlank() }?.let {
-                        setRequestProperty("Authorization", "Bearer $it")
+                    if (isGitHubHost) {
+                        optionalToken?.takeIf { it.isNotBlank() }?.let {
+                            setRequestProperty("Authorization", "Bearer $it")
+                        }
                     }
                 }
                 val code = conn.responseCode

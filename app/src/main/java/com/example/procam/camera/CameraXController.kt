@@ -86,6 +86,12 @@ class CameraXController(private val context: Context) : CameraController {
     private val _activeExtensionHdr = MutableStateFlow(false)
     val activeExtensionHdr = _activeExtensionHdr.asStateFlow()
 
+    private val _blurConfig = MutableStateFlow(DepthBlurConfig())
+    val blurConfig = _blurConfig.asStateFlow()
+
+    private val _activeExtensionBokeh = MutableStateFlow(false)
+    val activeExtensionBokeh = _activeExtensionBokeh.asStateFlow()
+
     private val _slateInfo = MutableStateFlow(SlateInfo())
     val slateInfo = _slateInfo.asStateFlow()
 
@@ -155,6 +161,7 @@ class CameraXController(private val context: Context) : CameraController {
     private val pauseController = VideoPauseController()
     private val photos = PhotoCapture(context)
     private val hdrEngine = AndroidHdrEngine(context, ioExecutor, photos, diagnosticLog)
+    private val portraitBlurEngine = AndroidPortraitBlurEngine(context, ioExecutor, diagnosticLog)
     private val recorder = VideoRecorder(context)
 
     private var owner: LifecycleOwner? = null
@@ -177,6 +184,12 @@ class CameraXController(private val context: Context) : CameraController {
         return runCatching { ext.isExtensionAvailable(selector, ExtensionMode.HDR) }.getOrDefault(false)
     }
 
+    private fun isExtensionBokehAvailable(front: Boolean): Boolean {
+        val ext = extensionsManager ?: return false
+        val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        return runCatching { ext.isExtensionAvailable(selector, ExtensionMode.BOKEH) }.getOrDefault(false)
+    }
+
     private val port: CameraSessionPort = object : CameraSessionPort {
         override val isProviderReady: Boolean get() = provider != null
 
@@ -188,25 +201,33 @@ class CameraXController(private val context: Context) : CameraController {
                     provider = p
                     val repo = CapabilityRepository(p, context)
                     capabilityRepository = repo
-                    _deviceCapabilities.value = runCatching { repo.inspectDevice(::isExtensionHdrAvailable) }.getOrNull()
+                    _deviceCapabilities.value = runCatching { repo.inspectDevice(::isExtensionHdrAvailable, ::isExtensionBokehAvailable) }.getOrNull()
                     // Query CameraX vendor Extensions asynchronously without blocking initial preview bind.
                     runCatching {
                         val extFuture = ExtensionsManager.getInstanceAsync(context, p)
                         extFuture.addListener({
                             runCatching {
                                 extensionsManager = extFuture.get()
-                                _deviceCapabilities.value = runCatching { repo.inspectDevice(::isExtensionHdrAvailable) }.getOrNull()
+                                _deviceCapabilities.value = runCatching { repo.inspectDevice(::isExtensionHdrAvailable, ::isExtensionBokehAvailable) }.getOrNull()
                                 val sel = if (engine.state.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                                runCatching { repo.inspectLens(p.getCameraInfo(sel), ::isExtensionHdrAvailable) }.getOrNull()?.let {
+                                runCatching { repo.inspectLens(p.getCameraInfo(sel), ::isExtensionHdrAvailable, ::isExtensionBokehAvailable) }.getOrNull()?.let {
                                     _currentLensCapabilities.value = it
-                                    diagnosticLog.log("HDR", "Extensions ready: backHDR=${isExtensionHdrAvailable(false)}, frontHDR=${isExtensionHdrAvailable(true)}, ultraHDR=${it.supportsUltraHdr}")
+                                    diagnosticLog.log(
+                                        "EXT",
+                                        "Extensions ready: backHDR=${isExtensionHdrAvailable(false)}, backBokeh=${isExtensionBokehAvailable(false)}, " +
+                                            "frontHDR=${isExtensionHdrAvailable(true)}, frontBokeh=${isExtensionBokehAvailable(true)}, ultraHDR=${it.supportsUltraHdr}"
+                                    )
                                 }
-                                if (engine.state.mode == Mode.PHOTO &&
+                                val wantExtHdr = engine.state.mode == Mode.PHOTO &&
                                     _photoHdrMode.value == PhotoHdrMode.EXTENSION_HDR &&
                                     !_activeExtensionHdr.value &&
-                                    isExtensionHdrAvailable(engine.state.front) &&
-                                    !engine.state.busy
-                                ) {
+                                    isExtensionHdrAvailable(engine.state.front)
+                                val wantExtBokeh = engine.state.mode == Mode.PHOTO &&
+                                    _blurConfig.value.mode == BlurMode.PORTRAIT &&
+                                    _blurConfig.value.preferDeviceBokeh &&
+                                    !_activeExtensionBokeh.value &&
+                                    isExtensionBokehAvailable(engine.state.front)
+                                if ((wantExtHdr || wantExtBokeh) && !engine.state.busy) {
                                     engine.retry()
                                 }
                             }
@@ -232,6 +253,7 @@ class CameraXController(private val context: Context) : CameraController {
                 p.unbindAll()
                 camera = null; photo = null; video = null; analysis = null
                 _activeExtensionHdr.value = false
+                _activeExtensionBokeh.value = false
 
                 val back = repo.hasBack
                 val front = repo.hasFront
@@ -239,7 +261,7 @@ class CameraXController(private val context: Context) : CameraController {
                     ?: return BindResult.Failed("No camera found")
                 val baseSelector = if (useFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                 val lensInfo = p.getCameraInfo(baseSelector)
-                val lensCaps = runCatching { repo.inspectLens(lensInfo, ::isExtensionHdrAvailable) }.getOrNull()
+                val lensCaps = runCatching { repo.inspectLens(lensInfo, ::isExtensionHdrAvailable, ::isExtensionBokehAvailable) }.getOrNull()
                 _currentLensCapabilities.value = lensCaps
                 if (lensCaps != null) {
                     _lensStops.value = LensSelectorEngine.buildStops(lensCaps)
@@ -251,17 +273,31 @@ class CameraXController(private val context: Context) : CameraController {
                 }
 
                 val requestedPhotoHdr = _photoHdrMode.value
-                val wantExtensionHdr = request.mode == Mode.PHOTO &&
+                val curBlur = _blurConfig.value
+                val wantExtensionBokeh = request.mode == Mode.PHOTO &&
+                    curBlur.mode == BlurMode.PORTRAIT &&
+                    curBlur.isActive &&
+                    curBlur.preferDeviceBokeh &&
+                    lensCaps?.supportsExtensionBokeh == true
+                val wantExtensionHdr = !wantExtensionBokeh &&
+                    request.mode == Mode.PHOTO &&
                     requestedPhotoHdr == PhotoHdrMode.EXTENSION_HDR &&
                     lensCaps?.supportsExtensionHdr == true
-                val selector = if (wantExtensionHdr) {
+                val extensionMode = when {
+                    wantExtensionBokeh -> ExtensionMode.BOKEH
+                    wantExtensionHdr -> ExtensionMode.HDR
+                    else -> null
+                }
+                val selector = if (extensionMode != null) {
                     runCatching {
-                        extensionsManager?.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.HDR)
+                        extensionsManager?.getExtensionEnabledCameraSelector(baseSelector, extensionMode)
                     }.getOrNull() ?: baseSelector
                 } else {
                     baseSelector
                 }
-                val usingExtensionHdr = selector !== baseSelector
+                val usingVendorExtension = selector !== baseSelector
+                val usingExtensionHdr = usingVendorExtension && extensionMode == ExtensionMode.HDR
+                val usingExtensionBokeh = usingVendorExtension && extensionMode == ExtensionMode.BOKEH
 
                 val previewBuilder = Preview.Builder()
                 // Feed live metered ISO, shutter speed, and AUTO color correction transform/gains back into
@@ -314,7 +350,7 @@ class CameraXController(private val context: Context) : CameraController {
                     val useUltraHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                         requestedPhotoHdr == PhotoHdrMode.ULTRA_HDR &&
                         lensCaps?.supportsUltraHdr == true &&
-                        !usingExtensionHdr
+                        !usingVendorExtension
                     imgBuilder.setOutputFormat(
                         if (useUltraHdr) ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR else ImageCapture.OUTPUT_FORMAT_JPEG
                     )
@@ -322,6 +358,8 @@ class CameraXController(private val context: Context) : CameraController {
                         diagnosticLog.log("HDR", "Photo bound with Ultra HDR (JPEG_R gainmap)")
                     } else if (usingExtensionHdr) {
                         diagnosticLog.log("HDR", "Photo bound with CameraX ExtensionMode.HDR")
+                    } else if (usingExtensionBokeh) {
+                        diagnosticLog.log("BLUR", "Photo bound with CameraX ExtensionMode.BOKEH")
                     }
                     val imgCapture = imgBuilder.build()
                     photo = imgCapture
@@ -365,7 +403,7 @@ class CameraXController(private val context: Context) : CameraController {
                     monitoring.paradeEnabled ||
                     monitoring.vectorscopeEnabled
                 monitoring.mirrorHorizontal = useFront
-                val analysisAllowedByCaps = !usingExtensionHdr &&
+                val analysisAllowedByCaps = !usingVendorExtension &&
                     (lensCaps == null || MonitoringSupport.check(request.mode, lensCaps).supported)
                 val wantAnalysis = anyMonitoring && analysisAllowedByCaps
                 val imageAnalysis = if (wantAnalysis) {
@@ -384,10 +422,15 @@ class CameraXController(private val context: Context) : CameraController {
                         .also { it.setAnalyzer(monitoring.executor, monitoring) }
                 } else null
 
+                val wantGpuEffect = activeLut != null || (curBlur.isRealTimeGpuActive && !usingVendorExtension)
+                val bakeEffectToVideo = (activeLut?.bakeIntoRecording == true) ||
+                    (request.mode == Mode.VIDEO && curBlur.mode == BlurMode.CINEMATIC && curBlur.isActive && curBlur.bakeIntoVideo)
+
                 val bindCases: (CameraSelector, List<UseCase>, Boolean) -> Camera = { targetSelector, cases, allowEffect ->
-                    if (activeLut != null && allowEffect) {
+                    if (wantGpuEffect && allowEffect) {
+                        lutProcessor.setBlur(curBlur)
                         val effect = lutProcessor.createCameraEffect(
-                            bakeIntoVideo = activeLut?.bakeIntoRecording == true,
+                            bakeIntoVideo = bakeEffectToVideo,
                         ) { /* keep camera running if GPU effect fails */ }
                         val groupBuilder = UseCaseGroup.Builder().addEffect(effect)
                         cases.forEach { groupBuilder.addUseCase(it) }
@@ -397,17 +440,19 @@ class CameraXController(private val context: Context) : CameraController {
                     }
                 }
 
-                val bound = if (usingExtensionHdr) {
+                val bound = if (usingVendorExtension) {
                     try {
                         val c = bindCases(selector, useCases, false)
                         analysis = null
-                        _activeExtensionHdr.value = true
+                        _activeExtensionHdr.value = usingExtensionHdr
+                        _activeExtensionBokeh.value = usingExtensionBokeh
                         _monitoringUsingFallback.value = anyMonitoring
                         c
                     } catch (e: Exception) {
-                        diagnosticLog.log("HDR", "ExtensionMode.HDR bind rejected (${e.javaClass.simpleName}); falling back to standard")
+                        diagnosticLog.log("EXT", "Extension $extensionMode bind rejected (${e.javaClass.simpleName}); falling back to standard")
                         p.unbindAll()
                         _activeExtensionHdr.value = false
+                        _activeExtensionBokeh.value = false
                         _monitoringUsingFallback.value = anyMonitoring
                         bindCases(baseSelector, useCases, true)
                     }
@@ -515,6 +560,20 @@ class CameraXController(private val context: Context) : CameraController {
                 onResult(uri, err)
             }
             val hdr = _photoHdrMode.value
+            val blur = _blurConfig.value
+            val useCpuPortraitBlur = cfg.format == PhotoFormat.JPEG &&
+                blur.mode == BlurMode.PORTRAIT &&
+                blur.isActive &&
+                !_activeExtensionBokeh.value
+            val afterCapture: (String?, String?) -> Unit = { uri, err ->
+                if (uri != null && useCpuPortraitBlur) {
+                    portraitBlurEngine.processUri(uri, blur) { blurUri, msg ->
+                        wrapped(blurUri ?: uri, if (blurUri != null) null else msg)
+                    }
+                } else {
+                    wrapped(uri, err)
+                }
+            }
             val ctrl = camera?.cameraControl
             if (cfg.format == PhotoFormat.JPEG && hdr == PhotoHdrMode.BRACKET_3 && ctrl != null) {
                 hdrEngine.captureBracket3(
@@ -523,17 +582,18 @@ class CameraXController(private val context: Context) : CameraController {
                     exposureRange = engine.state.exposureRange,
                     originalExposure = engine.state.exposure,
                     mirrorHorizontal = mirror,
-                    onResult = wrapped,
+                    onResult = afterCapture,
                 )
             } else if (cfg.format == PhotoFormat.JPEG && hdr == PhotoHdrMode.SINGLE_FRAME) {
                 photos.take(capture, mirrorHorizontal = mirror) { uri, err ->
-                    if (uri != null) hdrEngine.processSingleFrameUri(uri) { hdrUri, msg -> wrapped(hdrUri ?: uri, if (hdrUri != null) null else msg) }
-                    else wrapped(null, err)
+                    if (uri != null) hdrEngine.processSingleFrameUri(uri) { hdrUri, msg ->
+                        afterCapture(hdrUri ?: uri, if (hdrUri != null) null else msg)
+                    } else wrapped(null, err)
                 }
             } else when (cfg.format) {
                 PhotoFormat.RAW_DNG -> photos.takeRaw(capture, rawPlusJpeg = false, mirrorHorizontal = mirror, onResult = wrapped)
                 PhotoFormat.RAW_PLUS_JPEG -> photos.takeRaw(capture, rawPlusJpeg = true, mirrorHorizontal = mirror, onResult = wrapped)
-                PhotoFormat.JPEG -> photos.take(capture, mirrorHorizontal = mirror, onResult = wrapped)
+                PhotoFormat.JPEG -> photos.take(capture, mirrorHorizontal = mirror, onResult = afterCapture)
             }
         }
 
@@ -827,6 +887,32 @@ class CameraXController(private val context: Context) : CameraController {
         }
     }
 
+    fun setBlurConfig(config: DepthBlurConfig) {
+        val next = config.sanitized()
+        val prev = _blurConfig.value
+        _blurConfig.value = next
+        lutProcessor.setBlur(next)
+
+        val needRebindForEffect = prev.isRealTimeGpuActive != next.isRealTimeGpuActive ||
+            (next.mode == BlurMode.CINEMATIC && prev.bakeIntoVideo != next.bakeIntoVideo) ||
+            (prev.mode != next.mode && (prev.mode == BlurMode.CINEMATIC || next.mode == BlurMode.CINEMATIC))
+        val needRebindForBokehExt = engine.state.mode == Mode.PHOTO &&
+            _currentLensCapabilities.value?.supportsExtensionBokeh == true &&
+            (prev.preferDeviceBokeh != next.preferDeviceBokeh ||
+                (prev.mode == BlurMode.PORTRAIT) != (next.mode == BlurMode.PORTRAIT))
+        if ((needRebindForEffect || needRebindForBokehExt) && !engine.state.busy) {
+            diagnosticLog.log("BLUR", "Rebinding for blur mode=${next.mode} (${next.fStopLabel()}, bake=${next.bakeIntoVideo}, extBokeh=${next.preferDeviceBokeh})")
+            engine.retry()
+        }
+    }
+
+    fun setBlurFocalPoint(nx: Float, ny: Float) {
+        val cur = _blurConfig.value
+        val next = cur.copy(focalX = nx, focalY = ny).sanitized()
+        _blurConfig.value = next
+        lutProcessor.setBlur(next)
+    }
+
     fun buildFullDiagnosticBundle(): String = buildString {
         val snap = monitoring.snapshot.value
         val bat = batteryMonitor.read()
@@ -837,6 +923,7 @@ class CameraXController(private val context: Context) : CameraController {
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
         appendLine("Mode: ${engine.state.mode} | Front: ${engine.state.front} | Recording: ${engine.state.recording} | Flash: ${engine.state.flashOn}")
         appendLine("Photo HDR: ${_photoHdrMode.value} (ultra=${caps?.supportsUltraHdr}, ext=${caps?.supportsExtensionHdr}, activeExt=${_activeExtensionHdr.value}) | Color: ${_activeColorProfile.value}")
+        appendLine("Blur: ${_blurConfig.value.mode} (${_blurConfig.value.fStopLabel()}, extBokeh=${caps?.supportsExtensionBokeh}, activeExtBokeh=${_activeExtensionBokeh.value})")
         appendLine("Thermal: $thermal | Battery: ${bat.percent ?: "?"}% (charging=${bat.charging})")
         appendLine("Monitoring: fallback=${_monitoringUsingFallback.value} | fps=${snap?.measuredFps?.let { "%.1f".format(it) } ?: "0"} | procMs=${snap?.avgProcessMs?.let { "%.1f".format(it) } ?: "0"} | dropped=${snap?.droppedFrames ?: 0}")
         appendLine("Audio inputs: ${audioEngine.routing.value.availableDevices.joinToString { "${it.name}(${it.type})" }.ifEmpty { "none" }}")

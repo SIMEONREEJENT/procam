@@ -36,35 +36,60 @@ jobs:
           fi
           echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
-      - name: Restore consistent signing keystore (optional secret)
+      - name: Restore signing keystore (release secrets preferred, debug fallback)
         id: keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_KEYSTORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/procam-release.jks"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "custom=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$KEYSTORE_BASE64" ]; then
             mkdir -p "$HOME/.android"
             echo "$KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
             echo "custom=true" >> "$GITHUB_OUTPUT"
           else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
             echo "custom=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Test and assemble debug APK
+      - name: Test and assemble APK
+        env:
+          PROCAM_RELEASE_KEYSTORE: ${{ steps.keystore.outputs.mode == 'release' && format('{0}/procam-release.jks', runner.temp) || '' }}
+          PROCAM_RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          PROCAM_RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          PROCAM_RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          sh gradlew clean :camera-core:test testDebugUnitTest assembleDebug \
+          if [ "${{ steps.keystore.outputs.mode }}" = "release" ]; then
+            TASK="assembleRelease"
+          else
+            TASK="assembleDebug"
+          fi
+          sh gradlew clean :camera-core:test testDebugUnitTest "$TASK" \
             -PprocamVersionName="${{ steps.ver.outputs.name }}" \
             -PprocamVersionCode="${{ steps.ver.outputs.code }}"
 
       - name: Compute APK SHA-256
         id: sha
         run: |
-          HASH=$(sha256sum app/build/outputs/apk/debug/app-debug.apk | awk '{print $1}')
-          cp app/build/outputs/apk/debug/app-debug.apk "ProCam-${{ steps.ver.outputs.name }}.apk"
+          if [ "${{ steps.keystore.outputs.mode }}" = "release" ]; then
+            APK="app/build/outputs/apk/release/app-release.apk"
+          else
+            APK="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          HASH=$(sha256sum "$APK" | awk '{print $1}')
+          cp "$APK" "ProCam-${{ steps.ver.outputs.name }}.apk"
           echo "sha256=${HASH}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ProCam-debug
+          name: ProCam-apk
           path: ProCam-*.apk
 
       - name: Publish GitHub Release on tag push
@@ -74,7 +99,7 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ProCam ${{ steps.ver.outputs.tag }}
           body: |
-            Automated build of ProCam ${{ steps.ver.outputs.tag }} (build ${{ steps.ver.outputs.code }}).
+            Automated build of ProCam ${{ steps.ver.outputs.tag }} (build ${{ steps.ver.outputs.code }}, mode: ${{ steps.keystore.outputs.mode }}).
             SHA256: ${{ steps.sha.outputs.sha256 }}
-            ${{ steps.keystore.outputs.custom == 'false' && 'Note: Add KEYSTORE_BASE64 secret so CI APKs keep one signature for in-place updates.' || 'Signed with repository keystore for seamless in-place updates.' }}
+            ${{ steps.keystore.outputs.mode == 'release' && 'Signed release build (non-debuggable).' || (steps.keystore.outputs.custom == 'true' && 'Signed with consistent keystore for in-place updates. Add RELEASE_KEYSTORE_* secrets to switch to non-debuggable release APKs.' || 'Note: Add RELEASE_KEYSTORE_* or KEYSTORE_BASE64 secrets for consistent signing.') }}
           files: ProCam-*.apk

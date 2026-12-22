@@ -10,8 +10,29 @@ android {
         applicationId = "com.example.procam"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("procamVersionCode") as? String)?.toIntOrNull() ?: 6
-        versionName = (project.findProperty("procamVersionName") as? String) ?: "0.6"
+        versionCode = (project.findProperty("procamVersionCode") as? String)?.toIntOrNull() ?: 7
+        versionName = (project.findProperty("procamVersionName") as? String) ?: "0.7"
+    }
+    signingConfigs {
+        val ksPath = System.getenv("PROCAM_RELEASE_KEYSTORE")
+        val ksPass = System.getenv("PROCAM_RELEASE_STORE_PASSWORD")
+        val ksAlias = System.getenv("PROCAM_RELEASE_KEY_ALIAS")
+        val ksKeyPass = System.getenv("PROCAM_RELEASE_KEY_PASSWORD")
+        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !ksAlias.isNullOrBlank() && !ksKeyPass.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            isDebuggable = false
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
     }
     buildFeatures { compose = true }
     compileOptions {
