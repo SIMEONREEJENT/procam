@@ -76,6 +76,8 @@ class FrameAnalysisProcessor(
     @Volatile var paradeEnabled: Boolean = false
     @Volatile var vectorscopeEnabled: Boolean = false
     @Volatile var mirrorHorizontal: Boolean = false
+    @Volatile var paused: Boolean = false
+    @Volatile private var lastAnalyzeMs: Long = 0L
 
     private val _snapshot = MutableStateFlow<MonitoringFrameSnapshot?>(null)
     val snapshot = _snapshot.asStateFlow()
@@ -91,6 +93,7 @@ class FrameAnalysisProcessor(
     fun clearIfIdle() {
         if (!needsAnalysis) {
             _snapshot.value = null
+            lastAnalyzeMs = 0L
             dropper.reset()
             metrics.reset()
         }
@@ -99,10 +102,12 @@ class FrameAnalysisProcessor(
     override fun analyze(image: ImageProxy) {
         val cfg = configRef.get()
         val anyScope = paradeEnabled || vectorscopeEnabled
-        if ((!cfg.anyEnabled && !anyScope) || !dropper.tryAcquire()) {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (paused || (!cfg.anyEnabled && !anyScope) || (nowMs - lastAnalyzeMs < MIN_FRAME_INTERVAL_MS) || !dropper.tryAcquire()) {
             image.close()
             return
         }
+        lastAnalyzeMs = nowMs
         val startNs = SystemClock.elapsedRealtimeNanos()
         try {
             val rot = image.imageInfo.rotationDegrees
@@ -127,7 +132,9 @@ class FrameAnalysisProcessor(
     fun analyzeBitmap(bitmap: Bitmap) {
         val cfg = configRef.get()
         val anyScope = paradeEnabled || vectorscopeEnabled
-        if ((!cfg.anyEnabled && !anyScope) || !dropper.tryAcquire()) return
+        val nowMs = SystemClock.elapsedRealtime()
+        if (paused || (!cfg.anyEnabled && !anyScope) || (nowMs - lastAnalyzeMs < MIN_FRAME_INTERVAL_MS) || !dropper.tryAcquire()) return
+        lastAnalyzeMs = nowMs
         val startNs = SystemClock.elapsedRealtimeNanos()
         try {
             val scaled = if (bitmap.width == targetWidth && bitmap.height == targetHeight) {
@@ -261,5 +268,9 @@ class FrameAnalysisProcessor(
                 out[outRow + dx] = if (idx in 0 until limit) buf.get(idx) else fillByte
             }
         }
+    }
+
+    companion object {
+        private const val MIN_FRAME_INTERVAL_MS = 120L // ~8 fps cool scope/overlay updates
     }
 }

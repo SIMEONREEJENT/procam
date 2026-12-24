@@ -110,6 +110,7 @@ class CameraXController(private val context: Context) : CameraController {
     private var lastFaceUpdateMs = 0L
     private var lastEyeAfMs = 0L
     private var lastEyeAfTarget: NormPoint? = null
+    @Volatile var settingsOpen: Boolean = false
 
     private val _slateInfo = MutableStateFlow(SlateInfo())
     val slateInfo = _slateInfo.asStateFlow()
@@ -337,6 +338,7 @@ class CameraXController(private val context: Context) : CameraController {
                             captureRequest: CaptureRequest,
                             result: TotalCaptureResult,
                         ) {
+                            if (settingsOpen) return
                             manualControls.updateMeteredExposure(
                                 iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
                                 shutterNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
@@ -374,7 +376,11 @@ class CameraXController(private val context: Context) : CameraController {
 
                                     val eyeTarget = EyeAfTargetSelector.pickTarget(mapped)
                                     if (eyeTarget != null) {
-                                        if (ftCfg.linkBlurToFace && _blurConfig.value.isActive) {
+                                        val curBlurState = _blurConfig.value
+                                        if (ftCfg.linkBlurToFace && curBlurState.isActive &&
+                                            (kotlin.math.abs(eyeTarget.x - curBlurState.focalX) > 0.015f ||
+                                                kotlin.math.abs(eyeTarget.y - curBlurState.focalY) > 0.015f)
+                                        ) {
                                             setBlurFocalPoint(eyeTarget.x, eyeTarget.y)
                                         }
                                         if (ftCfg.eyeAfEnabled &&

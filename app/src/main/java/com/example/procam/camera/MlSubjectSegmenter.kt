@@ -42,25 +42,28 @@ class MlSubjectSegmenter {
 
     private val streamBusy = AtomicBoolean(false)
     @Volatile private var lastStreamMs = 0L
+    private val streamBuffers = arrayOfNulls<FloatArray>(2)
+    private var streamBufferIdx = 0
 
     /** Runs synchronously on a background executor (e.g. ioExecutor) for still photo cutouts. */
     fun segmentBitmapBlocking(bitmap: Bitmap, timeoutMs: Long = 2500L): SegmentationMaskData? = runCatching {
         val image = InputImage.fromBitmap(bitmap, 0)
         val mask = Tasks.await(singleClient.process(image), timeoutMs, TimeUnit.MILLISECONDS)
-        extractMask(mask.buffer, mask.width, mask.height)
+        extractMask(mask.buffer, mask.width, mask.height, reuseStreamBuffer = false)
     }.getOrNull()
 
     /**
-     * Non-blocking throttled (~10 fps) stream segmentation for live preview/video GPU blur.
-     * Drops frames whenever inference is still in flight so CPU/NPU stays cool.
+     * Non-blocking throttled (~5.5 fps default, slower when warm) stream segmentation for live
+     * preview/video GPU blur. Drops frames whenever inference is still in flight so CPU/NPU stays cool.
      */
     fun segmentStreamAsync(
         bitmap: Bitmap,
         recycleOnComplete: Boolean = false,
+        intervalMs: Long = STREAM_INTERVAL_MS,
         onMask: (SegmentationMaskData?) -> Unit,
     ) {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastStreamMs < STREAM_INTERVAL_MS || !streamBusy.compareAndSet(false, true)) {
+        if (now - lastStreamMs < intervalMs || !streamBusy.compareAndSet(false, true)) {
             if (recycleOnComplete) runCatching { bitmap.recycle() }
             return
         }
@@ -69,7 +72,7 @@ class MlSubjectSegmenter {
             val image = InputImage.fromBitmap(bitmap, 0)
             streamClient.process(image)
                 .addOnSuccessListener { mask ->
-                    onMask(extractMask(mask.buffer, mask.width, mask.height))
+                    onMask(extractMask(mask.buffer, mask.width, mask.height, reuseStreamBuffer = true))
                 }
                 .addOnFailureListener { onMask(null) }
                 .addOnCompleteListener {
@@ -83,11 +86,24 @@ class MlSubjectSegmenter {
         }
     }
 
-    private fun extractMask(buffer: ByteBuffer, width: Int, height: Int): SegmentationMaskData? {
+    private fun extractMask(
+        buffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        reuseStreamBuffer: Boolean,
+    ): SegmentationMaskData? {
         if (width <= 1 || height <= 1) return null
         buffer.rewind()
         val count = width * height
-        val probs = FloatArray(count)
+        val probs = if (reuseStreamBuffer) {
+            val slot = streamBufferIdx and 1
+            streamBufferIdx = slot xor 1
+            val existing = streamBuffers[slot]
+            if (existing != null && existing.size == count) existing
+            else FloatArray(count).also { streamBuffers[slot] = it }
+        } else {
+            FloatArray(count)
+        }
         var maxConf = 0f
         var strongCount = 0
         for (i in 0 until count) {
@@ -109,6 +125,7 @@ class MlSubjectSegmenter {
     }
 
     companion object {
-        private const val STREAM_INTERVAL_MS = 95L // ~10.5 fps cool live mask updates
+        const val STREAM_INTERVAL_MS = 180L // ~5.5 fps cool live mask updates
+        const val STREAM_INTERVAL_WARM_MS = 340L // ~3 fps when device thermal status is MODERATE+
     }
 }

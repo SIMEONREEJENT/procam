@@ -75,7 +75,9 @@ class Camera2ManualControlAdapter {
     private var frozenReferenceGains: RgbGains? = null
     private var loggedManualWbSession = false
 
+    private val transformScratch = Array(9) { Rational(0, 1) }
     private var lastMeterUpdateMs = 0L
+    private var lastColorCorrectionUpdateMs = 0L
     private var lastHardwareApplyMs = 0L
     private var lastAppliedPlan: Camera2OverridePlan? = null
 
@@ -84,6 +86,7 @@ class Camera2ManualControlAdapter {
         currentCaps = caps
         currentMode = mode
         lastAppliedPlan = null
+        lastColorCorrectionUpdateMs = 0L
         loggedManualWbSession = false
         val reconciled = ManualControlEngine.reconcileForLens(_state.value, caps)
         _state.value = reconciled
@@ -95,6 +98,7 @@ class Camera2ManualControlAdapter {
         boundCamera = null
         currentCaps = null
         lastAppliedPlan = null
+        lastColorCorrectionUpdateMs = 0L
         meteredColorTransform = null
         meteredAutoGains = null
         frozenReferenceGains = null
@@ -122,6 +126,7 @@ class Camera2ManualControlAdapter {
 
     /**
      * Captures the live 3x3 CCM transform and RGGB gains while AWB is running in AUTO mode.
+     * Throttled to ~1 Hz (after initial capture) to avoid per-frame allocations at 30-60 fps.
      * Both are validated so a zero/degenerate matrix from a HAL can never black out the viewfinder.
      */
     fun updateMeteredColorCorrection(transform: ColorSpaceTransform?, gains: RggbChannelVector?) {
@@ -130,6 +135,12 @@ class Camera2ManualControlAdapter {
         ) {
             return
         }
+        val now = SystemClock.elapsedRealtime()
+        val needsInitial = meteredColorTransform == null || meteredAutoGains == null
+        if (!needsInitial && now - lastColorCorrectionUpdateMs < COLOR_CORRECTION_UPDATE_INTERVAL_MS) {
+            return
+        }
+        lastColorCorrectionUpdateMs = now
         if (transform != null && isValidColorTransform(transform)) {
             meteredColorTransform = transform
         }
@@ -367,15 +378,12 @@ class Camera2ManualControlAdapter {
     }
 
     private fun isValidColorTransform(transform: ColorSpaceTransform): Boolean = runCatching {
-        val elements = Array(9) { Rational(0, 1) }
-        transform.copyElements(elements, 0)
-        var diagSum = 0.0
-        for (i in listOf(0, 4, 8)) {
-            val v = elements[i].toDouble()
-            if (!v.isFinite()) return false
-            diagSum += abs(v)
-        }
-        diagSum > 0.25
+        transform.copyElements(transformScratch, 0)
+        val d0 = transformScratch[0].toDouble()
+        val d4 = transformScratch[4].toDouble()
+        val d8 = transformScratch[8].toDouble()
+        if (!d0.isFinite() || !d4.isFinite() || !d8.isFinite()) return false
+        abs(d0) + abs(d4) + abs(d8) > 0.25
     }.getOrDefault(false)
 
     private fun mapNoiseReductionMode(mode: NoiseReductionSetting): Int = when (mode) {
@@ -415,6 +423,7 @@ class Camera2ManualControlAdapter {
 
     companion object {
         private const val METER_UPDATE_INTERVAL_MS = 500L
+        private const val COLOR_CORRECTION_UPDATE_INTERVAL_MS = 1000L
         private const val HARDWARE_APPLY_INTERVAL_MS = 40L
         private val IDENTITY_COLOR_TRANSFORM = ColorSpaceTransform(
             intArrayOf(

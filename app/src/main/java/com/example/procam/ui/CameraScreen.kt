@@ -71,8 +71,6 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
     val vCfg by (pro?.activeVideoConfig?.collectAsState() ?: remember { mutableStateOf(VideoConfig()) })
     val pCfg by (pro?.activePhotoConfig?.collectAsState() ?: remember { mutableStateOf(PhotoConfig()) })
     val mState by (pro?.manualControls?.state?.collectAsState() ?: remember { mutableStateOf(ManualControlState()) })
-    val meteredIso by (pro?.manualControls?.lastMeteredIso?.collectAsState() ?: remember { mutableStateOf<Int?>(null) })
-    val meteredShutter by (pro?.manualControls?.lastMeteredShutterNs?.collectAsState() ?: remember { mutableStateOf<Long?>(null) })
     val kelvin by (pro?.manualControls?.manualKelvin?.collectAsState() ?: remember { mutableIntStateOf(5600) })
     val pauseState by (pro?.pauseState?.collectAsState() ?: remember { mutableStateOf(VideoPauseState.ACTIVE) })
     val usingFallback by (pro?.monitoringUsingFallback?.collectAsState() ?: remember { mutableStateOf(false) })
@@ -93,21 +91,26 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
 
     val anyMonitoring = monitorConfig.anyEnabled || paradeEnabled || vectorscopeEnabled
 
+    // Pause ImageAnalysis and per-frame Camera2 telemetry whenever Settings covers the viewfinder.
+    LaunchedEffect(showSettingsPage, pro) {
+        pro?.monitoring?.paused = showSettingsPage
+        pro?.settingsOpen = showSettingsPage
+    }
+
     // Guaranteed fallback scope sampler when Camera2 HAL rejects Preview + Video + ImageAnalysis.
     // Pauses automatically when Settings is open to reduce CPU/heat, and samples at a cool ~6 fps.
     LaunchedEffect(usingFallback, anyMonitoring, previewViewRef, pro, showSettingsPage) {
         if (pro != null && usingFallback && anyMonitoring && !showSettingsPage) {
             while (true) {
-                val bmp = previewViewRef?.let { pv ->
-                    runCatching {
-                        val tv = pv.getChildAt(0) as? android.view.TextureView
-                        tv?.getBitmap(120, 160)
-                    }.getOrNull()
-                }
-                if (bmp != null) {
-                    withContext(Dispatchers.Default) {
-                        pro.monitoring.analyzeBitmap(bmp)
-                        bmp.recycle()
+                val pv = previewViewRef
+                if (pv != null) {
+                    grabPreviewBitmap(pv, 120, 160) { bmp ->
+                        if (bmp != null) {
+                            pro.monitoring.executor.execute {
+                                pro.monitoring.analyzeBitmap(bmp)
+                                bmp.recycle()
+                            }
+                        }
                     }
                 }
                 delay(160L) // ~6 fps cool & smooth fallback
@@ -115,26 +118,53 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
         }
     }
 
-    val activeBlurCfg by (pro?.blurConfig?.collectAsState() ?: remember { mutableStateOf(DepthBlurConfig()) })
+    // Observe only the boolean gate at root so focal-point updates never recompose CameraScreen.
+    val mlMaskNeeded by produceState(false, pro) {
+        if (pro == null) {
+            value = false
+            return@produceState
+        }
+        pro.blurConfig.collect { cfg ->
+            val needed = cfg.isRealTimeGpuActive && cfg.useMlSegmentation
+            if (value != needed) value = needed
+        }
+    }
     val activeExtBokeh by (pro?.activeExtensionBokeh?.collectAsState() ?: remember { mutableStateOf(false) })
 
-    // Live ML Kit Selfie Segmentation mask for pixel-accurate Portrait & Cinema GPU bokeh.
-    // Idle cost is zero when blur or ML cutout is off, or when Settings/device bokeh is active.
-    LaunchedEffect(pro, previewViewRef, activeBlurCfg.isRealTimeGpuActive, activeBlurCfg.useMlSegmentation, showSettingsPage, activeExtBokeh) {
-        if (pro != null && activeBlurCfg.isRealTimeGpuActive && activeBlurCfg.useMlSegmentation && !showSettingsPage && !activeExtBokeh) {
+    // Thermal-aware live ML Kit Selfie Segmentation mask for Portrait & Cinema GPU bokeh.
+    // Idle cost is zero when blur/ML is off, on Settings, on device bokeh, or under SEVERE+ heat.
+    LaunchedEffect(pro, previewViewRef, mlMaskNeeded, showSettingsPage, activeExtBokeh) {
+        if (pro != null && mlMaskNeeded && !showSettingsPage && !activeExtBokeh) {
             while (true) {
-                val bmp = previewViewRef?.let { pv ->
-                    runCatching {
-                        val tv = pv.getChildAt(0) as? android.view.TextureView
-                        tv?.getBitmap(192, 256)
-                    }.getOrNull()
+                val thermal = pro.thermalMonitor.readCurrent()
+                val intervalMs = when (thermal) {
+                    ThermalLevel.SEVERE,
+                    ThermalLevel.CRITICAL,
+                    ThermalLevel.EMERGENCY,
+                    ThermalLevel.SHUTDOWN,
+                    -> {
+                        pro.lutProcessor.setSegmentationMask(null)
+                        delay(1000L)
+                        continue
+                    }
+                    ThermalLevel.MODERATE -> MlSubjectSegmenter.STREAM_INTERVAL_WARM_MS
+                    else -> MlSubjectSegmenter.STREAM_INTERVAL_MS
                 }
-                if (bmp != null) {
-                    pro.subjectSegmenter.segmentStreamAsync(bmp, recycleOnComplete = true) { mask ->
-                        pro.lutProcessor.setSegmentationMask(mask)
+                val pv = previewViewRef
+                if (pv != null) {
+                    grabPreviewBitmap(pv, 192, 256) { bmp ->
+                        if (bmp != null) {
+                            pro.subjectSegmenter.segmentStreamAsync(
+                                bmp,
+                                recycleOnComplete = true,
+                                intervalMs = intervalMs,
+                            ) { mask ->
+                                pro.lutProcessor.setSegmentationMask(mask)
+                            }
+                        }
                     }
                 }
-                delay(110L)
+                delay(intervalMs)
             }
         } else {
             pro?.lutProcessor?.setSegmentationMask(null)
@@ -157,8 +187,8 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
         onDispose { volumeRegistrar?.invoke(null) }
     }
 
-    DisposableEffect(owner) {
-        val rotation = object : OrientationEventListener(context) {
+    val orientationListener = remember(context, camera) {
+        object : OrientationEventListener(context) {
             override fun onOrientationChanged(o: Int) {
                 if (o == ORIENTATION_UNKNOWN) return
                 camera.setRotation(
@@ -171,17 +201,23 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                 )
             }
         }
+    }
+
+    DisposableEffect(orientationListener, showSettingsPage) {
+        if (showSettingsPage) orientationListener.disable() else orientationListener.enable()
+        onDispose { orientationListener.disable() }
+    }
+
+    DisposableEffect(owner) {
         val lifecycle = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_STOP) {
                 photoSequence.cancel()
                 camera.onBackground()
             }
         }
-        rotation.enable()
         owner.lifecycle.addObserver(lifecycle)
         onDispose {
             photoSequence.cancel()
-            rotation.disable()
             owner.lifecycle.removeObserver(lifecycle)
             camera.detach(owner)
         }
@@ -228,10 +264,6 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
     // Derived top bar labels matching reference screenshot exactly
     val lensDisplay = if (s.front) "Front" else activeLensLabel
     val fpsDisplay = if (s.mode == Mode.VIDEO) (vCfg.fps?.toString() ?: "Auto") else pCfg.aspectRatio.label
-    val shutterNs = mState.shutterNs.value ?: meteredShutter
-    val shutterDisplay = shutterNs?.let(ShutterMath::formatShutterSpeed) ?: "Auto"
-    val isoVal = mState.iso.value ?: meteredIso
-    val isoDisplay = isoVal?.toString() ?: "Auto"
     val wbDisplay = when (val wb = mState.whiteBalanceMode.value) {
         WhiteBalanceMode.MANUAL_KELVIN -> "${kelvin}K"
         WhiteBalanceMode.AUTO, null -> "Auto"
@@ -268,16 +300,16 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     modifier = Modifier.weight(1f),
                     onClick = { toggleDrawer(ActiveDrawer.FPS) },
                 )
-                TopMetricCell(
-                    label = "Shutter",
-                    value = shutterDisplay,
+                ShutterMetricCell(
+                    manualShutterNs = mState.shutterNs.value,
+                    meteredFlow = pro?.manualControls?.lastMeteredShutterNs,
                     highlighted = mState.shutterNs.mode == ControlMode.MANUAL || activeDrawer == ActiveDrawer.SHUTTER,
                     modifier = Modifier.weight(1f),
                     onClick = { toggleDrawer(ActiveDrawer.SHUTTER) },
                 )
-                TopMetricCell(
-                    label = "ISO",
-                    value = isoDisplay,
+                IsoMetricCell(
+                    manualIso = mState.iso.value,
+                    meteredFlow = pro?.manualControls?.lastMeteredIso,
                     highlighted = mState.iso.mode == ControlMode.MANUAL || activeDrawer == ActiveDrawer.ISO,
                     modifier = Modifier.weight(1f),
                     onClick = { toggleDrawer(ActiveDrawer.ISO) },
@@ -303,7 +335,8 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
             AndroidView(
                 factory = { ctx ->
                     PreviewView(ctx).apply {
-                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        // Use hardware SurfaceView composer for significantly lower GPU & battery draw.
+                        implementationMode = PreviewView.ImplementationMode.PERFORMANCE
                         scaleType = PreviewView.ScaleType.FILL_CENTER
                         previewViewRef = this
                         camera.attach(owner, this)
@@ -414,17 +447,10 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (pro != null) {
-                        val activeBlur by pro.blurConfig.collectAsState()
-                        Text(
-                            if (activeBlur.isActive) activeBlur.fStopLabel() else "Blur",
-                            color = if (activeBlur.isActive || activeDrawer == ActiveDrawer.BLUR) Tokens.Accent else Color.White.copy(alpha = 0.78f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Tokens.PillBg)
-                                .clickable { toggleDrawer(ActiveDrawer.BLUR) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        BlurStatusPill(
+                            blurFlow = pro.blurConfig,
+                            drawerOpen = activeDrawer == ActiveDrawer.BLUR,
+                            onClick = { toggleDrawer(ActiveDrawer.BLUR) },
                         )
                     }
                     if (s.mode == Mode.PHOTO && pro != null) {
@@ -814,5 +840,98 @@ private fun ThumbnailButton(s: CameraUiState, onClick: () -> Unit) {
         image?.let {
             Image(it.asImageBitmap(), "Media browser", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
+    }
+}
+
+@Composable
+private fun ShutterMetricCell(
+    manualShutterNs: Long?,
+    meteredFlow: kotlinx.coroutines.flow.StateFlow<Long?>?,
+    highlighted: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val metered = meteredFlow?.collectAsState()?.value
+    val shutterDisplay = (manualShutterNs ?: metered)?.let(ShutterMath::formatShutterSpeed) ?: "Auto"
+    TopMetricCell("Shutter", shutterDisplay, highlighted, modifier, onClick)
+}
+
+@Composable
+private fun IsoMetricCell(
+    manualIso: Int?,
+    meteredFlow: kotlinx.coroutines.flow.StateFlow<Int?>?,
+    highlighted: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val metered = meteredFlow?.collectAsState()?.value
+    val isoDisplay = (manualIso ?: metered)?.toString() ?: "Auto"
+    TopMetricCell("ISO", isoDisplay, highlighted, modifier, onClick)
+}
+
+@Composable
+private fun BlurStatusPill(
+    blurFlow: kotlinx.coroutines.flow.StateFlow<DepthBlurConfig>,
+    drawerOpen: Boolean,
+    onClick: () -> Unit,
+) {
+    val blur by blurFlow.collectAsState()
+    Text(
+        if (blur.isActive) blur.fStopLabel() else "Blur",
+        color = if (blur.isActive || drawerOpen) Tokens.Accent else Color.White.copy(alpha = 0.78f),
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Tokens.PillBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    )
+}
+
+private val pixelCopyHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+/**
+ * Grabs a small preview frame from either TextureView (COMPATIBLE) or SurfaceView (PERFORMANCE).
+ * Keeping PreviewView on PERFORMANCE avoids continuous GPU texture-copy overhead when idle.
+ */
+private fun grabPreviewBitmap(
+    pv: PreviewView,
+    width: Int,
+    height: Int,
+    onResult: (android.graphics.Bitmap?) -> Unit,
+) {
+    val child = pv.getChildAt(0)
+    when (child) {
+        is android.view.TextureView -> {
+            val bmp = runCatching { child.getBitmap(width, height) }.getOrNull()
+            onResult(bmp)
+        }
+        is android.view.SurfaceView -> {
+            if (!child.holder.surface.isValid || child.width <= 0 || child.height <= 0) {
+                onResult(null)
+                return
+            }
+            val bmp = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+            runCatching {
+                android.view.PixelCopy.request(
+                    child,
+                    bmp,
+                    { code ->
+                        if (code == android.view.PixelCopy.SUCCESS) {
+                            onResult(bmp)
+                        } else {
+                            bmp.recycle()
+                            onResult(null)
+                        }
+                    },
+                    pixelCopyHandler,
+                )
+            }.onFailure {
+                bmp.recycle()
+                onResult(null)
+            }
+        }
+        else -> onResult(null)
     }
 }

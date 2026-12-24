@@ -169,9 +169,18 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
         }
     }
 
+    private var maskUploadBuffer: ByteBuffer? = null
+    private var lutUploadBuffer: ByteBuffer? = null
+
     private fun drawFrame() {
         if (released) return
         val st = inputSurfaceTexture ?: return
+        if (outputs.isEmpty()) {
+            // Still drain incoming frame timestamp without running shaders or EGL swaps.
+            EGL14.eglMakeCurrent(eglDisplay, eglSurfaceDummy, eglSurfaceDummy, eglContext)
+            st.updateTexImage()
+            return
+        }
         EGL14.eglMakeCurrent(eglDisplay, eglSurfaceDummy, eglSurfaceDummy, eglContext)
         st.updateTexImage()
         st.getTransformMatrix(texMatrix)
@@ -247,12 +256,14 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             return
         }
         val count = mask.width * mask.height
-        val buf = ByteBuffer.allocateDirect(count).order(ByteOrder.nativeOrder())
+        val buf = maskUploadBuffer?.takeIf { it.capacity() >= count }
+            ?: ByteBuffer.allocateDirect(count).order(ByteOrder.nativeOrder()).also { maskUploadBuffer = it }
+        buf.clear()
         for (i in 0 until count) {
             val v = (mask.probabilities[i].coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
             buf.put(v.toByte())
         }
-        buf.position(0)
+        buf.flip()
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
         GLES20.glTexImage2D(
@@ -278,7 +289,10 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
         val n = lut.size
         val width = n * n
         val height = n
-        val rgba = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+        val needed = width * height * 4
+        val rgba = lutUploadBuffer?.takeIf { it.capacity() >= needed }
+            ?: ByteBuffer.allocateDirect(needed).order(ByteOrder.nativeOrder()).also { lutUploadBuffer = it }
+        rgba.clear()
         for (g in 0 until n) {
             for (b in 0 until n) {
                 for (r in 0 until n) {
@@ -290,7 +304,7 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
                 }
             }
         }
-        rgba.position(0)
+        rgba.flip()
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, rgba)
         lutSizeUniform = n.toFloat()
