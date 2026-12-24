@@ -581,6 +581,132 @@ fun SettingsPage(
                 )
             }
 
+            val faceCfg by controller.faceTrackingConfig.collectAsState()
+            val nrMode by controller.manualControls.noiseReductionMode.collectAsState()
+            val edgeMode by controller.manualControls.edgeMode.collectAsState()
+            val enhancePreset by controller.enhancePreset.collectAsState()
+            val enhanceCfg by controller.enhanceConfig.collectAsState()
+            val availableNr = remember(lensCaps) {
+                buildList {
+                    add(NoiseReductionSetting.AUTO)
+                    addAll(lensCaps?.noiseReductionModes.orEmpty().sortedBy { it.ordinal })
+                }
+            }
+            val availableEdge = remember(lensCaps) {
+                buildList {
+                    add(EdgeModeSetting.AUTO)
+                    addAll(lensCaps?.edgeModes.orEmpty().sortedBy { it.ordinal })
+                }
+            }
+            val hasFullFace = lensCaps?.faceDetectModes?.contains(FaceDetectMode.FULL) == true
+            val hasAnyFace = (lensCaps?.maxFaceCount ?: 0) > 0 &&
+                (lensCaps?.faceDetectModes?.any { it != FaceDetectMode.OFF } == true)
+
+            SettingsRow(
+                label = "Face & eye detection",
+                value = when {
+                    !hasAnyFace -> "Unavailable"
+                    faceCfg.enabled && hasFullFace -> "Eyes (${lensCaps?.maxFaceCount})"
+                    faceCfg.enabled -> "Faces (${lensCaps?.maxFaceCount})"
+                    else -> "Off"
+                },
+                valueColor = if (hasAnyFace) Tokens.Accent else Tokens.Muted,
+                hasChevron = hasAnyFace,
+                onClick = { if (hasAnyFace) toggle("face") },
+            )
+            ExpandedInfo(expandedRow == "face") {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceText(if (faceCfg.enabled) "Tracking On" else "Tracking Off", faceCfg.enabled) {
+                        controller.setFaceTrackingConfig(faceCfg.copy(enabled = !faceCfg.enabled))
+                    }
+                    ChoiceText(if (faceCfg.eyeAfEnabled) "Eye AF On" else "Eye AF Off", faceCfg.eyeAfEnabled, enabled = faceCfg.enabled) {
+                        controller.setFaceTrackingConfig(faceCfg.copy(eyeAfEnabled = !faceCfg.eyeAfEnabled))
+                    }
+                    ChoiceText(if (faceCfg.linkBlurToFace) "Blur Lock On" else "Blur Lock Off", faceCfg.linkBlurToFace, enabled = faceCfg.enabled) {
+                        controller.setFaceTrackingConfig(faceCfg.copy(linkBlurToFace = !faceCfg.linkBlurToFace))
+                    }
+                }
+                Text(
+                    if (hasFullFace) "Hardware FULL face detect: bounding boxes + eye landmarks."
+                    else "Hardware SIMPLE face detect: eye AF targets upper-third eye line.",
+                    color = Tokens.Muted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+
+            SettingsRow(
+                label = "ISP noise reduction",
+                value = nrMode.label,
+                hasChevron = availableNr.size > 1,
+                onClick = { if (availableNr.size > 1) toggle("nr") },
+            )
+            ExpandedChoices(expandedRow == "nr") {
+                availableNr.forEach { m ->
+                    ChoiceText(m.label, nrMode == m) {
+                        controller.manualControls.setNoiseReductionMode(m)
+                        expandedRow = null
+                    }
+                }
+            }
+
+            SettingsRow(
+                label = "ISP sharpening (edge)",
+                value = edgeMode.label,
+                hasChevron = availableEdge.size > 1,
+                onClick = { if (availableEdge.size > 1) toggle("edge") },
+            )
+            ExpandedChoices(expandedRow == "edge") {
+                availableEdge.forEach { m ->
+                    ChoiceText(m.label, edgeMode == m) {
+                        controller.manualControls.setEdgeMode(m)
+                        expandedRow = null
+                    }
+                }
+            }
+
+            SettingsRow(
+                label = "After-capture enhance",
+                value = if (enhanceCfg.isActive) enhancePreset.label else "Off",
+                hasChevron = true,
+                onClick = { toggle("enhance") },
+            )
+            ExpandedInfo(expandedRow == "enhance") {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EnhancePreset.entries.forEach { p ->
+                        ChoiceText(p.label, enhancePreset == p) {
+                            controller.setEnhancePreset(p)
+                        }
+                    }
+                }
+                Text("Denoise ${(enhanceCfg.denoise * 100).roundToInt()}%", color = Tokens.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+                Slider(
+                    value = enhanceCfg.denoise,
+                    onValueChange = { controller.setEnhanceConfig(enhanceCfg.copy(denoise = it)) },
+                    colors = SliderDefaults.colors(thumbColor = Tokens.Accent, activeTrackColor = Tokens.Accent),
+                )
+                Text("Sharpen ${(enhanceCfg.sharpen * 100).roundToInt()}%", color = Tokens.Muted, fontSize = 11.sp)
+                Slider(
+                    value = enhanceCfg.sharpen,
+                    onValueChange = { controller.setEnhanceConfig(enhanceCfg.copy(sharpen = it)) },
+                    colors = SliderDefaults.colors(thumbColor = Tokens.Accent, activeTrackColor = Tokens.Accent),
+                )
+                Text("Clarity ${(enhanceCfg.clarity * 100).roundToInt()}%", color = Tokens.Muted, fontSize = 11.sp)
+                Slider(
+                    value = enhanceCfg.clarity,
+                    onValueChange = { controller.setEnhanceConfig(enhanceCfg.copy(clarity = it)) },
+                    colors = SliderDefaults.colors(thumbColor = Tokens.Accent, activeTrackColor = Tokens.Accent),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceText(if (enhanceCfg.microToneBalance) "Tone Balance On" else "Tone Balance Off", enhanceCfg.microToneBalance) {
+                        controller.setEnhanceConfig(enhanceCfg.copy(microToneBalance = !enhanceCfg.microToneBalance))
+                    }
+                    ChoiceText(if (enhanceCfg.faceAware) "Face-Aware On" else "Face-Aware Off", enhanceCfg.faceAware) {
+                        controller.setEnhanceConfig(enhanceCfg.copy(faceAware = !enhanceCfg.faceAware))
+                    }
+                }
+            }
+
             SettingsRow(
                 label = "RAW / DNG",
                 value = if (lensCaps?.raw?.supported == true) "Ready" else "CameraX 1.4 limit",

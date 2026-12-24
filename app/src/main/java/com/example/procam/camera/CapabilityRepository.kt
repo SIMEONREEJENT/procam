@@ -240,6 +240,44 @@ class CapabilityRepository(
             "Hardware level $hwLevel may not support Preview + Video + Analysis simultaneously"
         } else null
 
+        val rawFaceModes = c2.getCameraCharacteristic(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES) ?: intArrayOf()
+        val faceDetectModes = rawFaceModes.toList().mapNotNull { code ->
+            when (code) {
+                CameraCharacteristics.STATISTICS_FACE_DETECT_MODE_OFF -> FaceDetectMode.OFF
+                CameraCharacteristics.STATISTICS_FACE_DETECT_MODE_SIMPLE -> FaceDetectMode.SIMPLE
+                CameraCharacteristics.STATISTICS_FACE_DETECT_MODE_FULL -> FaceDetectMode.FULL
+                else -> null
+            }
+        }.toSet()
+        val maxFaceCount = c2.getCameraCharacteristic(CameraCharacteristics.STATISTICS_INFO_MAX_FACE_COUNT) ?: 0
+
+        val rawNrModes = c2.getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: intArrayOf()
+        val nrModes = rawNrModes.toList().mapNotNull { code ->
+            when (code) {
+                CameraCharacteristics.NOISE_REDUCTION_MODE_OFF -> NoiseReductionSetting.OFF
+                CameraCharacteristics.NOISE_REDUCTION_MODE_FAST -> NoiseReductionSetting.FAST
+                CameraCharacteristics.NOISE_REDUCTION_MODE_HIGH_QUALITY -> NoiseReductionSetting.HIGH_QUALITY
+                CameraCharacteristics.NOISE_REDUCTION_MODE_MINIMAL -> NoiseReductionSetting.MINIMAL
+                CameraCharacteristics.NOISE_REDUCTION_MODE_ZERO_SHUTTER_LAG -> NoiseReductionSetting.ZSL
+                else -> null
+            }
+        }.toSet()
+
+        val rawEdgeModes = c2.getCameraCharacteristic(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: intArrayOf()
+        val edgeModes = rawEdgeModes.toList().mapNotNull { code ->
+            when (code) {
+                CameraCharacteristics.EDGE_MODE_OFF -> EdgeModeSetting.OFF
+                CameraCharacteristics.EDGE_MODE_FAST -> EdgeModeSetting.FAST
+                CameraCharacteristics.EDGE_MODE_HIGH_QUALITY -> EdgeModeSetting.HIGH_QUALITY
+                CameraCharacteristics.EDGE_MODE_ZERO_SHUTTER_LAG -> EdgeModeSetting.ZSL
+                else -> null
+            }
+        }.toSet()
+
+        val sensorOrientation = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val activeArray = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            ?.let { Size2D(it.width(), it.height()) }
+
         return LensCapabilities(
             cameraId = cameraId,
             isFront = isFront,
@@ -272,6 +310,12 @@ class CapabilityRepository(
             supportsUltraHdr = supportsUltraHdr,
             supportsExtensionHdr = supportsExtensionHdr,
             supportsExtensionBokeh = supportsExtensionBokeh,
+            faceDetectModes = faceDetectModes,
+            maxFaceCount = maxFaceCount,
+            noiseReductionModes = nrModes,
+            edgeModes = edgeModes,
+            sensorOrientationDegrees = sensorOrientation,
+            activeArraySize = activeArray,
         )
     }
 

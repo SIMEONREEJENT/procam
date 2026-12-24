@@ -19,6 +19,9 @@ data class Camera2OverridePlan(
     val clearColorCorrectionToAuto: Boolean = false,
     val overrideFlatToneCurve: Boolean,
     val clearToneCurveToHighQuality: Boolean,
+    val overrideNoiseReductionMode: NoiseReductionSetting? = null,
+    val overrideEdgeMode: EdgeModeSetting? = null,
+    val overrideFaceDetectMode: FaceDetectMode? = null,
 )
 
 object Camera2OverridePolicy {
@@ -32,6 +35,9 @@ object Camera2OverridePolicy {
         referenceGains: RgbGains? = null,
         previouslyHadManualColorCorrection: Boolean = false,
         supportsManualPostProcessing: Boolean = true,
+        noiseReductionMode: NoiseReductionSetting = NoiseReductionSetting.AUTO,
+        edgeMode: EdgeModeSetting = EdgeModeSetting.AUTO,
+        faceDetectMode: FaceDetectMode? = null,
     ): Camera2OverridePlan {
         val manualAe = state.isManualExposureActive
         val manualFocusDist = state.focusDistanceDiopters.value
@@ -74,6 +80,9 @@ object Camera2OverridePolicy {
             clearColorCorrectionToAuto = gains == null && previouslyHadManualColorCorrection,
             overrideFlatToneCurve = useFlatCurve,
             clearToneCurveToHighQuality = !useFlatCurve && previouslyHadFlatToneCurve && supportsFlatToneCurve,
+            overrideNoiseReductionMode = noiseReductionMode.takeIf { it != NoiseReductionSetting.AUTO },
+            overrideEdgeMode = edgeMode.takeIf { it != EdgeModeSetting.AUTO },
+            overrideFaceDetectMode = faceDetectMode?.takeIf { it != FaceDetectMode.OFF },
         )
     }
 }

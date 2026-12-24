@@ -129,6 +129,55 @@ fun LevelIndicatorOverlay(
     }
 }
 
+/** Isolated hardware face & eye detection overlay so face tracking never recomposes CameraScreen. */
+@Composable
+fun FaceTrackingOverlay(
+    facesFlow: StateFlow<List<DetectedFace>>,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (!enabled) return
+    val faces by facesFlow.collectAsState()
+    if (faces.isEmpty()) return
+
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.6.dp.toPx()
+        val eyeRadius = 5.dp.toPx()
+        val eyeCross = 8.dp.toPx()
+        val faceColor = Tokens.Accent.copy(alpha = 0.85f)
+        val eyeColor = Color.White.copy(alpha = 0.92f)
+
+        faces.forEach { face ->
+            val l = face.bounds.left * w
+            val t = face.bounds.top * h
+            val r = face.bounds.right * w
+            val b = face.bounds.bottom * h
+            val corner = (minOf(r - l, b - t) * 0.22f).coerceIn(10.dp.toPx(), 26.dp.toPx())
+
+            // Crisp corner brackets (Blackmagic-style minimal frame)
+            drawLine(faceColor, Offset(l, t), Offset(l + corner, t), stroke)
+            drawLine(faceColor, Offset(l, t), Offset(l, t + corner), stroke)
+            drawLine(faceColor, Offset(r, t), Offset(r - corner, t), stroke)
+            drawLine(faceColor, Offset(r, t), Offset(r, t + corner), stroke)
+            drawLine(faceColor, Offset(l, b), Offset(l + corner, b), stroke)
+            drawLine(faceColor, Offset(l, b), Offset(l, b - corner), stroke)
+            drawLine(faceColor, Offset(r, b), Offset(r - corner, b), stroke)
+            drawLine(faceColor, Offset(r, b), Offset(r, b - corner), stroke)
+
+            // Eye target reticles when hardware FULL face detect provides landmarks.
+            listOfNotNull(face.leftEye, face.rightEye).forEach { eye ->
+                val ex = eye.x * w
+                val ey = eye.y * h
+                drawCircle(faceColor, eyeRadius, Offset(ex, ey), style = Stroke(1.4.dp.toPx()))
+                drawLine(eyeColor, Offset(ex - eyeCross, ey), Offset(ex + eyeCross, ey), 1.dp.toPx())
+                drawLine(eyeColor, Offset(ex, ey - eyeCross), Offset(ex, ey + eyeCross), 1.dp.toPx())
+            }
+        }
+    }
+}
+
 /**
  * Isolated full-frame analysis mask overlay (zebra, focus peaking, false color).
  * Reuses a single Bitmap and IntArray buffer across frames for smooth 60fps rendering.

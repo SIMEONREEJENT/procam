@@ -49,6 +49,15 @@ class Camera2ManualControlAdapter {
     private val _tint = MutableStateFlow(0f)
     val tint = _tint.asStateFlow()
 
+    private val _noiseReductionMode = MutableStateFlow(NoiseReductionSetting.AUTO)
+    val noiseReductionMode = _noiseReductionMode.asStateFlow()
+
+    private val _edgeMode = MutableStateFlow(EdgeModeSetting.AUTO)
+    val edgeMode = _edgeMode.asStateFlow()
+
+    private val _faceDetectMode = MutableStateFlow(FaceDetectMode.OFF)
+    val faceDetectMode = _faceDetectMode.asStateFlow()
+
     var onDiagnostic: ((String) -> Unit)? = null
 
     val focusPull = FocusPullController()
@@ -203,6 +212,32 @@ class Camera2ManualControlAdapter {
         applyToHardware(force = true)
     }
 
+    fun setNoiseReductionMode(mode: NoiseReductionSetting) {
+        val allowed = currentCaps?.noiseReductionModes.orEmpty()
+        val effective = if (mode == NoiseReductionSetting.AUTO || allowed.isEmpty() || mode in allowed) mode else NoiseReductionSetting.AUTO
+        _noiseReductionMode.value = effective
+        applyToHardware(force = true)
+    }
+
+    fun setEdgeMode(mode: EdgeModeSetting) {
+        val allowed = currentCaps?.edgeModes.orEmpty()
+        val effective = if (mode == EdgeModeSetting.AUTO || allowed.isEmpty() || mode in allowed) mode else EdgeModeSetting.AUTO
+        _edgeMode.value = effective
+        applyToHardware(force = true)
+    }
+
+    fun setFaceDetectMode(mode: FaceDetectMode) {
+        val allowed = currentCaps?.faceDetectModes.orEmpty()
+        val effective = when {
+            mode == FaceDetectMode.OFF -> FaceDetectMode.OFF
+            mode in allowed -> mode
+            mode == FaceDetectMode.FULL && FaceDetectMode.SIMPLE in allowed -> FaceDetectMode.SIMPLE
+            else -> FaceDetectMode.OFF
+        }
+        _faceDetectMode.value = effective
+        applyToHardware(force = true)
+    }
+
     fun flushPendingHardwareState() = applyToHardware(force = true)
 
     private fun mutate(throttle: Boolean = false, transform: (ManualControlState) -> ManualControlState) {
@@ -220,6 +255,16 @@ class Camera2ManualControlAdapter {
         // Allow manual color correction when the camera reports MANUAL_POST_PROCESSING
         // or when capabilities haven't reported it as explicitly false (safe fallback: we always pass a valid CCM).
         val supportsManualCcm = currentCaps?.supportsManualPostProcessing ?: true
+        val nrCandidate = _noiseReductionMode.value.takeIf {
+            it == NoiseReductionSetting.AUTO || currentCaps?.noiseReductionModes?.contains(it) != false
+        } ?: NoiseReductionSetting.AUTO
+        val edgeCandidate = _edgeMode.value.takeIf {
+            it == EdgeModeSetting.AUTO || currentCaps?.edgeModes?.contains(it) != false
+        } ?: EdgeModeSetting.AUTO
+        val faceCandidate = _faceDetectMode.value.takeIf {
+            it == FaceDetectMode.OFF || currentCaps?.faceDetectModes?.contains(it) == true
+        }
+
         val plan = Camera2OverridePolicy.build(
             state = _state.value,
             supportsFlatToneCurve = supportsFlat,
@@ -230,6 +275,9 @@ class Camera2ManualControlAdapter {
             referenceGains = frozenReferenceGains ?: meteredAutoGains,
             previouslyHadManualColorCorrection = previouslyAppliedManualColorCorrection,
             supportsManualPostProcessing = supportsManualCcm,
+            noiseReductionMode = nrCandidate,
+            edgeMode = edgeCandidate,
+            faceDetectMode = faceCandidate,
         )
         if (!force && plan == lastAppliedPlan) return
         lastAppliedPlan = plan
@@ -305,6 +353,16 @@ class Camera2ManualControlAdapter {
             previouslyAppliedFlatCurve = false
         }
 
+        plan.overrideNoiseReductionMode?.let { nr ->
+            builder.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, mapNoiseReductionMode(nr))
+        }
+        plan.overrideEdgeMode?.let { edge ->
+            builder.setCaptureRequestOption(CaptureRequest.EDGE_MODE, mapEdgeMode(edge))
+        }
+        plan.overrideFaceDetectMode?.let { fd ->
+            builder.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, mapFaceDetectMode(fd))
+        }
+
         Camera2CameraControl.from(camera.cameraControl).setCaptureRequestOptions(builder.build())
     }
 
@@ -319,6 +377,29 @@ class Camera2ManualControlAdapter {
         }
         diagSum > 0.25
     }.getOrDefault(false)
+
+    private fun mapNoiseReductionMode(mode: NoiseReductionSetting): Int = when (mode) {
+        NoiseReductionSetting.OFF -> CaptureRequest.NOISE_REDUCTION_MODE_OFF
+        NoiseReductionSetting.FAST -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
+        NoiseReductionSetting.HIGH_QUALITY -> CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+        NoiseReductionSetting.MINIMAL -> CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
+        NoiseReductionSetting.ZSL -> CaptureRequest.NOISE_REDUCTION_MODE_ZERO_SHUTTER_LAG
+        NoiseReductionSetting.AUTO -> CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+    }
+
+    private fun mapEdgeMode(mode: EdgeModeSetting): Int = when (mode) {
+        EdgeModeSetting.OFF -> CaptureRequest.EDGE_MODE_OFF
+        EdgeModeSetting.FAST -> CaptureRequest.EDGE_MODE_FAST
+        EdgeModeSetting.HIGH_QUALITY -> CaptureRequest.EDGE_MODE_HIGH_QUALITY
+        EdgeModeSetting.ZSL -> CaptureRequest.EDGE_MODE_ZERO_SHUTTER_LAG
+        EdgeModeSetting.AUTO -> CaptureRequest.EDGE_MODE_HIGH_QUALITY
+    }
+
+    private fun mapFaceDetectMode(mode: FaceDetectMode): Int = when (mode) {
+        FaceDetectMode.OFF -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+        FaceDetectMode.SIMPLE -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
+        FaceDetectMode.FULL -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL
+    }
 
     private fun mapAwbMode(mode: WhiteBalanceMode): Int = when (mode) {
         WhiteBalanceMode.AUTO -> CaptureRequest.CONTROL_AWB_MODE_AUTO

@@ -92,6 +92,22 @@ class CameraXController(private val context: Context) : CameraController {
     private val _activeExtensionBokeh = MutableStateFlow(false)
     val activeExtensionBokeh = _activeExtensionBokeh.asStateFlow()
 
+    private val _faceTrackingConfig = MutableStateFlow(FaceTrackingConfig())
+    val faceTrackingConfig = _faceTrackingConfig.asStateFlow()
+
+    private val _detectedFaces = MutableStateFlow<List<DetectedFace>>(emptyList())
+    val detectedFaces = _detectedFaces.asStateFlow()
+
+    private val _enhancePreset = MutableStateFlow(EnhancePreset.OFF)
+    val enhancePreset = _enhancePreset.asStateFlow()
+
+    private val _enhanceConfig = MutableStateFlow(ImageEnhanceConfig())
+    val enhanceConfig = _enhanceConfig.asStateFlow()
+
+    private var lastFaceUpdateMs = 0L
+    private var lastEyeAfMs = 0L
+    private var lastEyeAfTarget: NormPoint? = null
+
     private val _slateInfo = MutableStateFlow(SlateInfo())
     val slateInfo = _slateInfo.asStateFlow()
 
@@ -162,6 +178,7 @@ class CameraXController(private val context: Context) : CameraController {
     private val photos = PhotoCapture(context)
     private val hdrEngine = AndroidHdrEngine(context, ioExecutor, photos, diagnosticLog)
     private val portraitBlurEngine = AndroidPortraitBlurEngine(context, ioExecutor, diagnosticLog)
+    private val imageEnhanceEngine = AndroidImageEnhanceEngine(context, ioExecutor, diagnosticLog)
     private val recorder = VideoRecorder(context)
 
     private var owner: LifecycleOwner? = null
@@ -254,6 +271,8 @@ class CameraXController(private val context: Context) : CameraController {
                 camera = null; photo = null; video = null; analysis = null
                 _activeExtensionHdr.value = false
                 _activeExtensionBokeh.value = false
+                _detectedFaces.value = emptyList()
+                lastEyeAfTarget = null
 
                 val back = repo.hasBack
                 val front = repo.hasFront
@@ -317,6 +336,60 @@ class CameraXController(private val context: Context) : CameraController {
                                 transform = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM),
                                 gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS),
                             )
+                            val ftCfg = _faceTrackingConfig.value
+                            if (ftCfg.enabled && lensCaps?.activeArraySize != null) {
+                                val nowMs = android.os.SystemClock.elapsedRealtime()
+                                if (nowMs - lastFaceUpdateMs >= 100L) {
+                                    lastFaceUpdateMs = nowMs
+                                    val arr = lensCaps.activeArraySize!!
+                                    val rot = lensCaps.sensorOrientationDegrees
+                                    val rawFaces = result.get(CaptureResult.STATISTICS_FACES)
+                                    val mapped = rawFaces?.mapNotNull { f ->
+                                        val b = f.bounds ?: return@mapNotNull null
+                                        val rect = FaceCoordinateMapper.mapRect(
+                                            b.left, b.top, b.right, b.bottom,
+                                            0, 0, arr.width, arr.height, rot, useFront,
+                                        )
+                                        val le = f.leftEyePosition?.let {
+                                            FaceCoordinateMapper.mapPoint(it.x.toFloat(), it.y.toFloat(), 0, 0, arr.width, arr.height, rot, useFront)
+                                        }
+                                        val re = f.rightEyePosition?.let {
+                                            FaceCoordinateMapper.mapPoint(it.x.toFloat(), it.y.toFloat(), 0, 0, arr.width, arr.height, rot, useFront)
+                                        }
+                                        val m = f.mouthPosition?.let {
+                                            FaceCoordinateMapper.mapPoint(it.x.toFloat(), it.y.toFloat(), 0, 0, arr.width, arr.height, rot, useFront)
+                                        }
+                                        DetectedFace(f.id, f.score, rect, le, re, m)
+                                    }.orEmpty()
+                                    _detectedFaces.value = mapped
+
+                                    val eyeTarget = EyeAfTargetSelector.pickTarget(mapped)
+                                    if (eyeTarget != null) {
+                                        if (ftCfg.linkBlurToFace && _blurConfig.value.isActive) {
+                                            setBlurFocalPoint(eyeTarget.x, eyeTarget.y)
+                                        }
+                                        if (ftCfg.eyeAfEnabled &&
+                                            manualControls.state.value.focusDistanceDiopters.mode == ControlMode.AUTO &&
+                                            nowMs - lastEyeAfMs >= 650L &&
+                                            EyeAfTargetSelector.shouldRefocus(lastEyeAfTarget, eyeTarget)
+                                        ) {
+                                            lastEyeAfMs = nowMs
+                                            lastEyeAfTarget = eyeTarget
+                                            val pv = view
+                                            if (pv != null && pv.width > 0 && pv.height > 0) {
+                                                val tx = eyeTarget.x * pv.width
+                                                val ty = eyeTarget.y * pv.height
+                                                executor.execute {
+                                                    val pt = pv.meteringPointFactory.createPoint(tx, ty)
+                                                    camera?.cameraControl?.startFocusAndMetering(
+                                                        FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF).build()
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 )
@@ -561,17 +634,29 @@ class CameraXController(private val context: Context) : CameraController {
             }
             val hdr = _photoHdrMode.value
             val blur = _blurConfig.value
+            val enhance = _enhanceConfig.value
+            val capturedFaces = _detectedFaces.value
             val useCpuPortraitBlur = cfg.format == PhotoFormat.JPEG &&
                 blur.mode == BlurMode.PORTRAIT &&
                 blur.isActive &&
                 !_activeExtensionBokeh.value
-            val afterCapture: (String?, String?) -> Unit = { uri, err ->
+            val usePostEnhance = cfg.format == PhotoFormat.JPEG && enhance.isActive
+            val afterBlur: (String?, String?) -> Unit = { uri, err ->
                 if (uri != null && useCpuPortraitBlur) {
                     portraitBlurEngine.processUri(uri, blur) { blurUri, msg ->
                         wrapped(blurUri ?: uri, if (blurUri != null) null else msg)
                     }
                 } else {
                     wrapped(uri, err)
+                }
+            }
+            val afterCapture: (String?, String?) -> Unit = { uri, err ->
+                if (uri != null && usePostEnhance) {
+                    imageEnhanceEngine.processUri(uri, enhance, capturedFaces) { enhUri, msg ->
+                        afterBlur(enhUri ?: uri, if (enhUri != null) null else msg)
+                    }
+                } else {
+                    afterBlur(uri, err)
                 }
             }
             val ctrl = camera?.cameraControl
@@ -913,6 +998,34 @@ class CameraXController(private val context: Context) : CameraController {
         lutProcessor.setBlur(next)
     }
 
+    fun setFaceTrackingConfig(config: FaceTrackingConfig) {
+        _faceTrackingConfig.value = config
+        if (!config.enabled) {
+            _detectedFaces.value = emptyList()
+            lastEyeAfTarget = null
+            manualControls.setFaceDetectMode(FaceDetectMode.OFF)
+        } else {
+            val caps = _currentLensCapabilities.value
+            val mode = when {
+                caps?.faceDetectModes?.contains(FaceDetectMode.FULL) == true -> FaceDetectMode.FULL
+                caps?.faceDetectModes?.contains(FaceDetectMode.SIMPLE) == true -> FaceDetectMode.SIMPLE
+                else -> FaceDetectMode.OFF
+            }
+            manualControls.setFaceDetectMode(mode)
+            diagnosticLog.log("FACE", "Face tracking enabled (mode=$mode, eyeAF=${config.eyeAfEnabled}, linkBlur=${config.linkBlurToFace})")
+        }
+    }
+
+    fun setEnhancePreset(preset: EnhancePreset) {
+        _enhancePreset.value = preset
+        _enhanceConfig.value = ImageEnhanceConfig.fromPreset(preset)
+        diagnosticLog.log("ENH", "Enhance preset set to ${preset.label}")
+    }
+
+    fun setEnhanceConfig(config: ImageEnhanceConfig) {
+        _enhanceConfig.value = config.sanitized()
+    }
+
     fun buildFullDiagnosticBundle(): String = buildString {
         val snap = monitoring.snapshot.value
         val bat = batteryMonitor.read()
@@ -924,6 +1037,7 @@ class CameraXController(private val context: Context) : CameraController {
         appendLine("Mode: ${engine.state.mode} | Front: ${engine.state.front} | Recording: ${engine.state.recording} | Flash: ${engine.state.flashOn}")
         appendLine("Photo HDR: ${_photoHdrMode.value} (ultra=${caps?.supportsUltraHdr}, ext=${caps?.supportsExtensionHdr}, activeExt=${_activeExtensionHdr.value}) | Color: ${_activeColorProfile.value}")
         appendLine("Blur: ${_blurConfig.value.mode} (${_blurConfig.value.fStopLabel()}, extBokeh=${caps?.supportsExtensionBokeh}, activeExtBokeh=${_activeExtensionBokeh.value})")
+        appendLine("Face: enabled=${_faceTrackingConfig.value.enabled} eyeAF=${_faceTrackingConfig.value.eyeAfEnabled} mode=${manualControls.faceDetectMode.value} | NR=${manualControls.noiseReductionMode.value} Edge=${manualControls.edgeMode.value} | Enhance=${_enhancePreset.value}")
         appendLine("Thermal: $thermal | Battery: ${bat.percent ?: "?"}% (charging=${bat.charging})")
         appendLine("Monitoring: fallback=${_monitoringUsingFallback.value} | fps=${snap?.measuredFps?.let { "%.1f".format(it) } ?: "0"} | procMs=${snap?.avgProcessMs?.let { "%.1f".format(it) } ?: "0"} | dropped=${snap?.droppedFrames ?: 0}")
         appendLine("Audio inputs: ${audioEngine.routing.value.availableDevices.joinToString { "${it.name}(${it.type})" }.ifEmpty { "none" }}")

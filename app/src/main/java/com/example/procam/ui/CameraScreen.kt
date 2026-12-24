@@ -305,6 +305,12 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     enabled = levelEnabled,
                     modifier = Modifier.fillMaxSize(),
                 )
+                val ftCfg by pro.faceTrackingConfig.collectAsState()
+                FaceTrackingOverlay(
+                    facesFlow = pro.detectedFaces,
+                    enabled = ftCfg.enabled && !cleanScreen.cleanFeedEnabled,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
 
             // Tap-to-focus cyan-blue square reticle & pinch-to-zoom layer
