@@ -707,14 +707,55 @@ fun SettingsPage(
                 }
             }
 
+            val stackEnabled by controller.multiFrameStackEnabled.collectAsState()
+            val supportedFormats = remember(lensCaps) {
+                buildList {
+                    add(PhotoFormat.JPEG)
+                    if (lensCaps?.raw?.supported == true) add(PhotoFormat.RAW_DNG)
+                    if (lensCaps?.raw?.supportsRawPlusJpeg == true) add(PhotoFormat.RAW_PLUS_JPEG)
+                }
+            }
+
+            SettingsRow(
+                label = "Multi-frame stack",
+                value = if (stackEnabled) "3-Frame Stack" else "Off",
+                valueColor = if (pCfg.format == PhotoFormat.JPEG) Tokens.Accent else Tokens.Muted,
+                onClick = {
+                    if (!uiState.busy && pCfg.format == PhotoFormat.JPEG) {
+                        controller.setMultiFrameStackEnabled(!stackEnabled)
+                    }
+                },
+            )
+
             SettingsRow(
                 label = "RAW / DNG",
-                value = if (lensCaps?.raw?.supported == true) "Ready" else "CameraX 1.4 limit",
+                value = when {
+                    pCfg.format != PhotoFormat.JPEG -> pCfg.format.label
+                    lensCaps?.raw?.supportsRawPlusJpeg == true -> "RAW+JPEG ready"
+                    lensCaps?.raw?.supported == true -> "DNG ready"
+                    else -> "Unavailable"
+                },
                 valueColor = if (lensCaps?.raw?.supported == true) Tokens.Accent else Tokens.Muted,
+                hasChevron = supportedFormats.size > 1,
                 onClick = { toggle("raw") },
             )
             ExpandedInfo(expandedRow == "raw") {
-                Text(lensCaps?.raw?.note ?: "RAW/DNG unavailable on current CameraX version.", color = Tokens.Muted, fontSize = 11.sp)
+                if (supportedFormats.size > 1) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        supportedFormats.forEach { fmt ->
+                            ChoiceText(fmt.label, pCfg.format == fmt, enabled = !uiState.busy) {
+                                controller.updatePhotoConfig(pCfg.copy(format = fmt))
+                                expandedRow = null
+                            }
+                        }
+                    }
+                }
+                Text(
+                    lensCaps?.raw?.note ?: "CameraX 1.5 RAW/DNG requires sensor RAW capability.",
+                    color = Tokens.Muted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
 
             SettingsRow(

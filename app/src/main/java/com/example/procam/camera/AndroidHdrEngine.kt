@@ -150,8 +150,133 @@ class AndroidHdrEngine(
         }
     }
 
-    private fun decodeScaled(uriString: String, maxDim: Int): Bitmap? {
-        val uri = Uri.parse(uriString)
+    /**
+     * Captures 3 EV-bracketed temp frames into cache (zero gallery clutter), fuses them into
+     * one ARGB buffer, and forwards directly to [pipeline] so HDR + Enhance + Portrait Blur
+     * execute in a single pass with ONE final MediaStore JPEG.
+     */
+    fun captureBracket3SinglePass(
+        capture: ImageCapture,
+        control: CameraControl,
+        exposureRange: IntRange,
+        originalExposure: Int,
+        mirrorHorizontal: Boolean,
+        pipeline: AndroidPostProcessPipeline,
+        request: PostProcessRequest,
+        onResult: (uri: String?, message: String?) -> Unit,
+    ) {
+        val lo = (originalExposure - 2).coerceIn(exposureRange.first, exposureRange.last)
+        val mid = originalExposure.coerceIn(exposureRange.first, exposureRange.last)
+        val hi = (originalExposure + 2).coerceIn(exposureRange.first, exposureRange.last)
+        val evSteps = listOf(lo, mid, hi).distinct()
+        if (evSteps.size < 2) {
+            log.log("HDR", "Bracket unavailable (range=$exposureRange); falling back to single-frame pipeline")
+            photos.take(capture, mirrorHorizontal) { uri, err ->
+                if (uri != null) {
+                    pipeline.processUri(uri, request.copy(applySingleFrameHdr = true, outputPrefix = "HDR")) { outUri, msg ->
+                        onResult(outUri ?: uri, if (outUri != null) null else msg)
+                    }
+                } else {
+                    onResult(null, err)
+                }
+            }
+            return
+        }
+
+        val capturedFiles = mutableListOf<java.io.File>()
+        val stamp = System.currentTimeMillis()
+        fun restoreEv() {
+            control.setExposureCompensationIndex(originalExposure)
+        }
+        fun cleanup() {
+            capturedFiles.forEach { runCatching { it.delete() } }
+        }
+
+        fun takeStep(index: Int) {
+            if (index >= evSteps.size) {
+                restoreEv()
+                fuseFilesIntoPipeline(capturedFiles.toList(), pipeline, request) { uri, msg ->
+                    cleanup()
+                    onResult(uri, if (uri != null) null else msg)
+                }
+                return
+            }
+            val future = control.setExposureCompensationIndex(evSteps[index])
+            future.addListener({
+                mainHandler.postDelayed({
+                    val tmpFile = java.io.File(context.cacheDir, "hdr_brk_${stamp}_$index.jpg")
+                    photos.takeToFile(capture, tmpFile, mirrorHorizontal) { saved, err ->
+                        if (saved != null) {
+                            capturedFiles += saved
+                            takeStep(index + 1)
+                        } else {
+                            restoreEv()
+                            log.log("HDR", "Bracket step $index failed: $err")
+                            if (capturedFiles.isNotEmpty()) {
+                                pipeline.processUri(
+                                    Uri.fromFile(capturedFiles.last()).toString(),
+                                    request.copy(applySingleFrameHdr = true, outputPrefix = "HDR"),
+                                ) { outUri, msg ->
+                                    cleanup()
+                                    onResult(outUri, if (outUri != null) null else msg)
+                                }
+                            } else {
+                                cleanup()
+                                onResult(null, err ?: "HDR bracket failed")
+                            }
+                        }
+                    }
+                }, BRACKET_AE_SETTLE_MS)
+            }, mainExecutor)
+        }
+        takeStep(0)
+    }
+
+    private fun fuseFilesIntoPipeline(
+        files: List<java.io.File>,
+        pipeline: AndroidPostProcessPipeline,
+        request: PostProcessRequest,
+        onDone: (String?, String) -> Unit,
+    ) {
+        ioExecutor.execute {
+            val decoded = runCatching {
+                val bitmaps = files.mapNotNull { file ->
+                    if (!file.exists()) null else decodeScaledUri(Uri.fromFile(file), MAX_PROCESS_DIM)
+                }
+                if (bitmaps.isEmpty()) error("No bracket frames decoded")
+                val w = bitmaps[0].width
+                val h = bitmaps[0].height
+                val frameArrays = bitmaps.map { bmp ->
+                    val scaled = if (bmp.width == w && bmp.height == h) bmp else Bitmap.createScaledBitmap(bmp, w, h, true)
+                    val arr = IntArray(w * h)
+                    scaled.getPixels(arr, 0, w, 0, 0, w, h)
+                    if (scaled !== bmp) scaled.recycle()
+                    bmp.recycle()
+                    arr
+                }
+                val fused = HdrImageProcessor.fuseExposures(frameArrays)
+                Triple(fused, w, h)
+            }
+            decoded.onSuccess { (fused, w, h) ->
+                log.log("HDR", "3-frame buffer fused (${files.size} frames, $w×$h); entering single-pass pipeline")
+                pipeline.processArgbAndSave(
+                    pixels = fused,
+                    width = w,
+                    height = h,
+                    request = request.copy(applySingleFrameHdr = true, outputPrefix = "HDR3"),
+                    onDone = onDone,
+                )
+            }.onFailure { e ->
+                log.log("HDR", "Single-pass fusion failed: ${e.message}")
+                mainHandler.post { onDone(null, "HDR fusion failed: ${e.message}") }
+            }
+        }
+    }
+
+    private fun decodeScaled(uriString: String, maxDim: Int): Bitmap? =
+        decodeScaledUri(Uri.parse(uriString), maxDim)
+
+    private fun decodeScaledUri(uri: Uri, maxDim: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null

@@ -339,10 +339,27 @@ fun BmFpsPanel(
 fun BmPhotoPanel(uiState: CameraUiState, controller: CameraXController, onClose: () -> Unit) {
     val pCfg by controller.activePhotoConfig.collectAsState()
     val hdrMode by controller.photoHdrMode.collectAsState()
+    val stackEnabled by controller.multiFrameStackEnabled.collectAsState()
     val lensCaps by controller.currentLensCapabilities.collectAsState()
     val hdrModes = remember(lensCaps) { PhotoHdrMode.supportedModes(lensCaps) }
+    val formats = remember(lensCaps) {
+        buildList {
+            add(PhotoFormat.JPEG)
+            if (lensCaps?.raw?.supported == true) add(PhotoFormat.RAW_DNG)
+            if (lensCaps?.raw?.supportsRawPlusJpeg == true) add(PhotoFormat.RAW_PLUS_JPEG)
+        }
+    }
 
     BmSubMenu("Photo Format", onClose) {
+        if (formats.size > 1) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                formats.forEach { fmt ->
+                    ProChip(fmt.label, pCfg.format == fmt, enabled = !uiState.busy) {
+                        controller.updatePhotoConfig(pCfg.copy(format = fmt))
+                    }
+                }
+            }
+        }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PhotoAspectRatio.entries.forEach { ar ->
                 ProChip(ar.label, pCfg.aspectRatio == ar, !uiState.busy) {
@@ -351,11 +368,20 @@ fun BmPhotoPanel(uiState: CameraUiState, controller: CameraXController, onClose:
             }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (pCfg.format == PhotoFormat.JPEG) {
+                ProChip(
+                    label = if (stackEnabled) "Stack 3x On" else "Stack 3x",
+                    selected = stackEnabled,
+                    enabled = !uiState.busy,
+                ) {
+                    controller.setMultiFrameStackEnabled(!stackEnabled)
+                }
+            }
             hdrModes.forEach { mode ->
                 ProChip(
                     label = if (mode == PhotoHdrMode.OFF) "HDR Off" else mode.label,
                     selected = hdrMode == mode,
-                    enabled = !uiState.busy,
+                    enabled = !uiState.busy && pCfg.format == PhotoFormat.JPEG,
                 ) {
                     controller.setPhotoHdrMode(mode)
                 }
@@ -723,6 +749,11 @@ fun BmBlurPanel(
                     controller.setBlurConfig(blur.copy(preferDeviceBokeh = !blur.preferDeviceBokeh))
                 }
             }
+            if (blur.mode != BlurMode.OFF && !activeExtBokeh) {
+                ProChip(if (blur.useMlSegmentation) "ML Cutout" else "Ellipse", blur.useMlSegmentation) {
+                    controller.setBlurConfig(blur.copy(useMlSegmentation = !blur.useMlSegmentation))
+                }
+            }
         }
         if (blur.mode != BlurMode.OFF) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -758,8 +789,14 @@ fun BmBlurPanel(
         val engineNote = when {
             blur.mode == BlurMode.OFF -> "Tap viewfinder to focus subject when blur is enabled."
             activeExtBokeh -> "Using hardware CameraX ExtensionMode.BOKEH."
-            blur.mode == BlurMode.CINEMATIC -> "GPU Vogel-disk anamorphic bokeh (single-pass GLES2, early-out sharp zone)."
-            else -> "GPU live preview + CPU half-res separable portrait bokeh on capture."
+            blur.mode == BlurMode.CINEMATIC && blur.useMlSegmentation ->
+                "ML person cutout + GPU Vogel-disk anamorphic bokeh (auto-falls back to ellipse)."
+            blur.mode == BlurMode.CINEMATIC ->
+                "GPU Vogel-disk anamorphic bokeh (single-pass GLES2, early-out sharp zone)."
+            blur.useMlSegmentation ->
+                "ML person cutout live preview + single-pass CPU bokeh on capture (ellipse fallback)."
+            else ->
+                "GPU live preview + single-pass CPU elliptical portrait bokeh on capture."
         }
         Text(engineNote, color = Tokens.Muted, fontSize = 11.sp)
     }

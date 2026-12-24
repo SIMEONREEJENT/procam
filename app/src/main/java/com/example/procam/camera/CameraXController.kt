@@ -83,6 +83,9 @@ class CameraXController(private val context: Context) : CameraController {
     private val _photoHdrMode = MutableStateFlow(restoredSettings.photoHdrMode)
     val photoHdrMode = _photoHdrMode.asStateFlow()
 
+    private val _multiFrameStackEnabled = MutableStateFlow(restoredSettings.multiFrameStackEnabled)
+    val multiFrameStackEnabled = _multiFrameStackEnabled.asStateFlow()
+
     private val _activeExtensionHdr = MutableStateFlow(false)
     val activeExtensionHdr = _activeExtensionHdr.asStateFlow()
 
@@ -164,7 +167,10 @@ class CameraXController(private val context: Context) : CameraController {
     val activeVideoConfig = _activeVideoConfig.asStateFlow()
 
     private val _activePhotoConfig = MutableStateFlow(
-        PhotoConfig(mirrorFrontCamera = restoredSettings.mirrorFrontPhoto)
+        PhotoConfig(
+            format = restoredSettings.photoFormat,
+            mirrorFrontCamera = restoredSettings.mirrorFrontPhoto,
+        )
     )
     val activePhotoConfig = _activePhotoConfig.asStateFlow()
 
@@ -177,8 +183,8 @@ class CameraXController(private val context: Context) : CameraController {
     private val pauseController = VideoPauseController()
     private val photos = PhotoCapture(context)
     private val hdrEngine = AndroidHdrEngine(context, ioExecutor, photos, diagnosticLog)
-    private val portraitBlurEngine = AndroidPortraitBlurEngine(context, ioExecutor, diagnosticLog)
-    private val imageEnhanceEngine = AndroidImageEnhanceEngine(context, ioExecutor, diagnosticLog)
+    val subjectSegmenter = MlSubjectSegmenter()
+    private val postProcessPipeline = AndroidPostProcessPipeline(context, ioExecutor, subjectSegmenter, diagnosticLog)
     private val recorder = VideoRecorder(context)
 
     private var owner: LifecycleOwner? = null
@@ -293,12 +299,15 @@ class CameraXController(private val context: Context) : CameraController {
 
                 val requestedPhotoHdr = _photoHdrMode.value
                 val curBlur = _blurConfig.value
-                val wantExtensionBokeh = request.mode == Mode.PHOTO &&
+                val wantsRawFormat = _activePhotoConfig.value.format != PhotoFormat.JPEG && lensCaps?.raw?.supported == true
+                val wantExtensionBokeh = !wantsRawFormat &&
+                    request.mode == Mode.PHOTO &&
                     curBlur.mode == BlurMode.PORTRAIT &&
                     curBlur.isActive &&
                     curBlur.preferDeviceBokeh &&
                     lensCaps?.supportsExtensionBokeh == true
-                val wantExtensionHdr = !wantExtensionBokeh &&
+                val wantExtensionHdr = !wantsRawFormat &&
+                    !wantExtensionBokeh &&
                     request.mode == Mode.PHOTO &&
                     requestedPhotoHdr == PhotoHdrMode.EXTENSION_HDR &&
                     lensCaps?.supportsExtensionHdr == true
@@ -420,19 +429,26 @@ class CameraXController(private val context: Context) : CameraController {
                             .setAspectRatioStrategy(AspectRatioStrategy(ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO))
                             .build()
                     )
-                    val useUltraHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    val useRawPlusJpeg = resolvedPhoto.format == PhotoFormat.RAW_PLUS_JPEG && !usingVendorExtension
+                    val useRawOnly = resolvedPhoto.format == PhotoFormat.RAW_DNG && !usingVendorExtension
+                    val useUltraHdr = !useRawPlusJpeg && !useRawOnly &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                         requestedPhotoHdr == PhotoHdrMode.ULTRA_HDR &&
                         lensCaps?.supportsUltraHdr == true &&
                         !usingVendorExtension
-                    imgBuilder.setOutputFormat(
-                        if (useUltraHdr) ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR else ImageCapture.OUTPUT_FORMAT_JPEG
-                    )
-                    if (useUltraHdr) {
-                        diagnosticLog.log("HDR", "Photo bound with Ultra HDR (JPEG_R gainmap)")
-                    } else if (usingExtensionHdr) {
-                        diagnosticLog.log("HDR", "Photo bound with CameraX ExtensionMode.HDR")
-                    } else if (usingExtensionBokeh) {
-                        diagnosticLog.log("BLUR", "Photo bound with CameraX ExtensionMode.BOKEH")
+                    val outputFormat = when {
+                        useRawPlusJpeg -> ImageCapture.OUTPUT_FORMAT_RAW_JPEG
+                        useRawOnly -> ImageCapture.OUTPUT_FORMAT_RAW
+                        useUltraHdr -> ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR
+                        else -> ImageCapture.OUTPUT_FORMAT_JPEG
+                    }
+                    imgBuilder.setOutputFormat(outputFormat)
+                    when {
+                        useRawPlusJpeg -> diagnosticLog.log("RAW", "Photo bound with simultaneous RAW+JPEG (CameraX 1.5)")
+                        useRawOnly -> diagnosticLog.log("RAW", "Photo bound with RAW/DNG output (CameraX 1.5)")
+                        useUltraHdr -> diagnosticLog.log("HDR", "Photo bound with Ultra HDR (JPEG_R gainmap)")
+                        usingExtensionHdr -> diagnosticLog.log("HDR", "Photo bound with CameraX ExtensionMode.HDR")
+                        usingExtensionBokeh -> diagnosticLog.log("BLUR", "Photo bound with CameraX ExtensionMode.BOKEH")
                     }
                     val imgCapture = imgBuilder.build()
                     photo = imgCapture
@@ -632,53 +648,161 @@ class CameraXController(private val context: Context) : CameraController {
                 diagnosticLog.log("PHOTO", if (uri != null) "Saved $uri" else "Error: $err")
                 onResult(uri, err)
             }
+            when (cfg.format) {
+                PhotoFormat.RAW_DNG -> {
+                    photos.takeRaw(capture, rawPlusJpeg = false, mirrorHorizontal = mirror, onResult = wrapped)
+                    return
+                }
+                PhotoFormat.RAW_PLUS_JPEG -> {
+                    photos.takeRaw(
+                        capture,
+                        rawPlusJpeg = true,
+                        mirrorHorizontal = mirror,
+                        onAdditionalSaved = { extraUri -> recordSidecarForUri(extraUri) },
+                        onResult = wrapped,
+                    )
+                    return
+                }
+                PhotoFormat.JPEG -> Unit
+            }
+
             val hdr = _photoHdrMode.value
             val blur = _blurConfig.value
             val enhance = _enhanceConfig.value
             val capturedFaces = _detectedFaces.value
-            val useCpuPortraitBlur = cfg.format == PhotoFormat.JPEG &&
-                blur.mode == BlurMode.PORTRAIT &&
+            val useCpuPortraitBlur = blur.mode == BlurMode.PORTRAIT &&
                 blur.isActive &&
                 !_activeExtensionBokeh.value
-            val usePostEnhance = cfg.format == PhotoFormat.JPEG && enhance.isActive
-            val afterBlur: (String?, String?) -> Unit = { uri, err ->
-                if (uri != null && useCpuPortraitBlur) {
-                    portraitBlurEngine.processUri(uri, blur) { blurUri, msg ->
-                        wrapped(blurUri ?: uri, if (blurUri != null) null else msg)
-                    }
-                } else {
-                    wrapped(uri, err)
-                }
-            }
-            val afterCapture: (String?, String?) -> Unit = { uri, err ->
-                if (uri != null && usePostEnhance) {
-                    imageEnhanceEngine.processUri(uri, enhance, capturedFaces) { enhUri, msg ->
-                        afterBlur(enhUri ?: uri, if (enhUri != null) null else msg)
-                    }
-                } else {
-                    afterBlur(uri, err)
-                }
-            }
+            val pipeRequest = PostProcessRequest(
+                applySingleFrameHdr = hdr == PhotoHdrMode.SINGLE_FRAME,
+                enhanceConfig = enhance,
+                blurConfig = if (useCpuPortraitBlur) blur else DepthBlurConfig(),
+                detectedFaces = capturedFaces,
+                outputPrefix = when {
+                    hdr == PhotoHdrMode.SINGLE_FRAME -> "HDR"
+                    useCpuPortraitBlur -> "PORT"
+                    enhance.isActive -> "ENH"
+                    else -> "PRO"
+                },
+            )
             val ctrl = camera?.cameraControl
-            if (cfg.format == PhotoFormat.JPEG && hdr == PhotoHdrMode.BRACKET_3 && ctrl != null) {
-                hdrEngine.captureBracket3(
-                    capture = capture,
-                    control = ctrl,
-                    exposureRange = engine.state.exposureRange,
-                    originalExposure = engine.state.exposure,
-                    mirrorHorizontal = mirror,
-                    onResult = afterCapture,
-                )
-            } else if (cfg.format == PhotoFormat.JPEG && hdr == PhotoHdrMode.SINGLE_FRAME) {
-                photos.take(capture, mirrorHorizontal = mirror) { uri, err ->
-                    if (uri != null) hdrEngine.processSingleFrameUri(uri) { hdrUri, msg ->
-                        afterCapture(hdrUri ?: uri, if (hdrUri != null) null else msg)
-                    } else wrapped(null, err)
+            when {
+                hdr == PhotoHdrMode.BRACKET_3 && ctrl != null -> {
+                    hdrEngine.captureBracket3SinglePass(
+                        capture = capture,
+                        control = ctrl,
+                        exposureRange = engine.state.exposureRange,
+                        originalExposure = engine.state.exposure,
+                        mirrorHorizontal = mirror,
+                        pipeline = postProcessPipeline,
+                        request = pipeRequest,
+                        onResult = wrapped,
+                    )
                 }
-            } else when (cfg.format) {
-                PhotoFormat.RAW_DNG -> photos.takeRaw(capture, rawPlusJpeg = false, mirrorHorizontal = mirror, onResult = wrapped)
-                PhotoFormat.RAW_PLUS_JPEG -> photos.takeRaw(capture, rawPlusJpeg = true, mirrorHorizontal = mirror, onResult = wrapped)
-                PhotoFormat.JPEG -> photos.take(capture, mirrorHorizontal = mirror, onResult = afterCapture)
+                _multiFrameStackEnabled.value && hdr != PhotoHdrMode.ULTRA_HDR && !_activeExtensionHdr.value -> {
+                    captureBurstStack(capture, mirror, pipeRequest, wrapped)
+                }
+                pipeRequest.hasAnyStage -> {
+                    val tmpFile = java.io.File(context.cacheDir, "pipe_${System.currentTimeMillis()}.jpg")
+                    photos.takeToFile(capture, tmpFile, mirrorHorizontal = mirror) { saved, err ->
+                        if (saved != null) {
+                            postProcessPipeline.processUri(
+                                android.net.Uri.fromFile(saved).toString(),
+                                pipeRequest,
+                            ) { outUri, msg ->
+                                if (outUri != null) {
+                                    runCatching { saved.delete() }
+                                    wrapped(outUri, null)
+                                } else {
+                                    saveTempFileFallback(saved, msg, wrapped)
+                                }
+                            }
+                        } else {
+                            runCatching { tmpFile.delete() }
+                            wrapped(null, err)
+                        }
+                    }
+                }
+                else -> {
+                    photos.take(capture, mirrorHorizontal = mirror, onResult = wrapped)
+                }
+            }
+        }
+
+        private fun captureBurstStack(
+            capture: ImageCapture,
+            mirror: Boolean,
+            request: PostProcessRequest,
+            onResult: (String?, String?) -> Unit,
+        ) {
+            val frameCount = 3
+            val stamp = System.currentTimeMillis()
+            val files = mutableListOf<java.io.File>()
+            fun finishStack() {
+                if (files.size >= 2) {
+                    postProcessPipeline.stackFilesAndProcess(files.toList(), request) { outUri, msg ->
+                        wrappedStackResult(outUri, msg, onResult)
+                    }
+                } else if (files.size == 1) {
+                    val only = files.first()
+                    if (request.hasAnyStage) {
+                        postProcessPipeline.processUri(android.net.Uri.fromFile(only).toString(), request) { outUri, msg ->
+                            if (outUri != null) {
+                                runCatching { only.delete() }
+                                onResult(outUri, null)
+                            } else {
+                                saveTempFileFallback(only, msg, onResult)
+                            }
+                        }
+                    } else {
+                        saveTempFileFallback(only, null, onResult)
+                    }
+                } else {
+                    onResult(null, "Multi-frame stack failed: no frames captured")
+                }
+            }
+            fun step(index: Int) {
+                if (index >= frameCount) {
+                    finishStack()
+                    return
+                }
+                val f = java.io.File(context.cacheDir, "stk_${stamp}_$index.jpg")
+                photos.takeToFile(capture, f, mirrorHorizontal = mirror) { saved, err ->
+                    if (saved != null) {
+                        files += saved
+                        step(index + 1)
+                    } else {
+                        diagnosticLog.log("STACK", "Frame $index failed: $err")
+                        runCatching { f.delete() }
+                        finishStack()
+                    }
+                }
+            }
+            step(0)
+        }
+
+        private fun wrappedStackResult(outUri: String?, msg: String?, onResult: (String?, String?) -> Unit) {
+            onResult(outUri, if (outUri != null) null else msg)
+        }
+
+        private fun saveTempFileFallback(
+            file: java.io.File,
+            reason: String?,
+            onResult: (String?, String?) -> Unit,
+        ) {
+            ioExecutor.execute {
+                val saved = runCatching {
+                    val values = mediaValues("IMG", "image/jpeg", "Pictures")
+                    val uri = checkNotNull(context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
+                    file.inputStream().use { inp ->
+                        checkNotNull(context.contentResolver.openOutputStream(uri)).use { out -> inp.copyTo(out) }
+                    }
+                    uri.toString()
+                }.getOrNull()
+                runCatching { file.delete() }
+                executor.execute {
+                    onResult(saved, if (saved != null) null else (reason ?: "Failed to save photo"))
+                }
             }
         }
 
@@ -784,6 +908,7 @@ class CameraXController(private val context: Context) : CameraController {
         updater.release()
         monitoring.release()
         lutProcessor.release()
+        subjectSegmenter.release()
         ioExecutor.shutdownNow()
     }
 
@@ -833,6 +958,7 @@ class CameraXController(private val context: Context) : CameraController {
     fun updatePhotoConfig(config: PhotoConfig) {
         _activePhotoConfig.value = config
         if (engine.state.mode == Mode.PHOTO && !engine.state.busy) engine.retry()
+        persistCurrentSettings()
     }
 
     fun setMonitoringConfig(config: MonitoringConfig) {
@@ -972,11 +1098,20 @@ class CameraXController(private val context: Context) : CameraController {
         }
     }
 
+    fun setMultiFrameStackEnabled(enabled: Boolean) {
+        _multiFrameStackEnabled.value = enabled
+        diagnosticLog.log("STACK", "Multi-frame burst stack set to $enabled")
+        persistCurrentSettings()
+    }
+
     fun setBlurConfig(config: DepthBlurConfig) {
         val next = config.sanitized()
         val prev = _blurConfig.value
         _blurConfig.value = next
         lutProcessor.setBlur(next)
+        if (!next.isRealTimeGpuActive || !next.useMlSegmentation) {
+            lutProcessor.setSegmentationMask(null)
+        }
 
         val needRebindForEffect = prev.isRealTimeGpuActive != next.isRealTimeGpuActive ||
             (next.mode == BlurMode.CINEMATIC && prev.bakeIntoVideo != next.bakeIntoVideo) ||
@@ -1035,8 +1170,8 @@ class CameraXController(private val context: Context) : CameraController {
         appendLine("Version: v${updater.currentVersionName()} (build ${updater.currentVersionCode()})")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
         appendLine("Mode: ${engine.state.mode} | Front: ${engine.state.front} | Recording: ${engine.state.recording} | Flash: ${engine.state.flashOn}")
-        appendLine("Photo HDR: ${_photoHdrMode.value} (ultra=${caps?.supportsUltraHdr}, ext=${caps?.supportsExtensionHdr}, activeExt=${_activeExtensionHdr.value}) | Color: ${_activeColorProfile.value}")
-        appendLine("Blur: ${_blurConfig.value.mode} (${_blurConfig.value.fStopLabel()}, extBokeh=${caps?.supportsExtensionBokeh}, activeExtBokeh=${_activeExtensionBokeh.value})")
+        appendLine("Photo HDR: ${_photoHdrMode.value} (ultra=${caps?.supportsUltraHdr}, ext=${caps?.supportsExtensionHdr}, activeExt=${_activeExtensionHdr.value}) | Format: ${_activePhotoConfig.value.format} (raw=${caps?.raw?.supported}, raw+jpg=${caps?.raw?.supportsRawPlusJpeg}) | Stack3: ${_multiFrameStackEnabled.value} | Color: ${_activeColorProfile.value}")
+        appendLine("Blur: ${_blurConfig.value.mode} (${_blurConfig.value.fStopLabel()}, mlSeg=${_blurConfig.value.useMlSegmentation}, extBokeh=${caps?.supportsExtensionBokeh}, activeExtBokeh=${_activeExtensionBokeh.value})")
         appendLine("Face: enabled=${_faceTrackingConfig.value.enabled} eyeAF=${_faceTrackingConfig.value.eyeAfEnabled} mode=${manualControls.faceDetectMode.value} | NR=${manualControls.noiseReductionMode.value} Edge=${manualControls.edgeMode.value} | Enhance=${_enhancePreset.value}")
         appendLine("Thermal: $thermal | Battery: ${bat.percent ?: "?"}% (charging=${bat.charging})")
         appendLine("Monitoring: fallback=${_monitoringUsingFallback.value} | fps=${snap?.measuredFps?.let { "%.1f".format(it) } ?: "0"} | procMs=${snap?.avgProcessMs?.let { "%.1f".format(it) } ?: "0"} | dropped=${snap?.droppedFrames ?: 0}")
@@ -1128,6 +1263,8 @@ class CameraXController(private val context: Context) : CameraController {
                 mirrorFrontPhoto = _activePhotoConfig.value.mirrorFrontCamera,
                 audioEnabled = v.audioEnabled,
                 photoHdrMode = _photoHdrMode.value,
+                photoFormat = _activePhotoConfig.value.format,
+                multiFrameStackEnabled = _multiFrameStackEnabled.value,
             )
         )
     }

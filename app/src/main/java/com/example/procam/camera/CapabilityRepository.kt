@@ -209,17 +209,20 @@ class CapabilityRepository(
         val supportsFlatCurve = CameraCharacteristics.TONEMAP_MODE_CONTRAST_CURVE in tonemapModes
 
         val supportsRawSensor = CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW in capabilities
-        // CameraX 1.4.1 does not expose ImageCapture.OUTPUT_FORMAT_RAW / RAW_JPEG.
-        // We report sensor RAW sizes honestly for diagnostics, while keeping capture disabled
-        // until either CameraX 1.5+ or a Camera2 RAW capture path is approved.
+        val supportedOutputFormats = imageCaps?.supportedOutputFormats.orEmpty()
+        val hasRawOutput = supportsRawSensor && rawSizes.isNotEmpty() &&
+            ImageCapture.OUTPUT_FORMAT_RAW in supportedOutputFormats
+        val hasRawPlusJpegOutput = hasRawOutput &&
+            ImageCapture.OUTPUT_FORMAT_RAW_JPEG in supportedOutputFormats
         val rawCap = RawCapability(
-            supported = false,
-            supportsRawPlusJpeg = false,
+            supported = hasRawOutput,
+            supportsRawPlusJpeg = hasRawPlusJpegOutput,
             sizes = if (supportsRawSensor) rawSizes else emptyList(),
-            note = if (supportsRawSensor) {
-                "Sensor supports RAW, but CameraX 1.4.1 lacks RAW/DNG output format; upgrade to CameraX 1.5+ or add a Camera2 capture path"
-            } else {
-                "Sensor does not advertise RAW capability"
+            note = when {
+                hasRawPlusJpegOutput -> "CameraX 1.5 RAW (DNG) and simultaneous RAW+JPEG ready (${rawSizes.size} sizes)"
+                hasRawOutput -> "CameraX 1.5 RAW (DNG) ready (${rawSizes.size} sizes); RAW+JPEG unavailable"
+                supportsRawSensor -> "Sensor advertises RAW, but CameraX does not expose OUTPUT_FORMAT_RAW on this lens"
+                else -> "Sensor does not advertise RAW capability"
             },
         )
 

@@ -25,6 +25,7 @@ data class DepthBlurConfig(
     val highlightBoost: Float = 0.35f,
     val bakeIntoVideo: Boolean = true,
     val preferDeviceBokeh: Boolean = true,
+    val useMlSegmentation: Boolean = true,
 ) {
     val isActive: Boolean get() = mode != BlurMode.OFF && strength > 0.01f
 
@@ -65,9 +66,10 @@ data class DepthBlurConfig(
 /**
  * Pure-Kotlin depth/bokeh blur math & CPU-optimized post-processing engine.
  * - Uses logarithmic virtual aperture mapping (f/16 <-> f/1.4).
+ * - Uses pixel-accurate ML subject confidence masks (0 = background, 1 = subject) when provided,
+ *   with automatic fallback to a smooth elliptical tap-to-focus depth zone.
  * - Half-resolution 2-pass sliding-window separable blur runs in O(W*H) independent of radius,
  *   keeping RAM and CPU heat low while producing creamy Gaussian-like bokeh.
- * - Luminance-guided edge preservation near the focus transition prevents harsh circular halos.
  */
 object DepthBlurMath {
     private const val MIN_FSTOP = 1.4f
@@ -109,15 +111,17 @@ object DepthBlurMath {
 
     /**
      * Applies CPU-optimized portrait/cinematic bokeh blur in place to packed ARGB pixels.
-     * Downsamples to half resolution for the blur pass (~4x faster & less RAM), applies specular
-     * highlight boost, runs two O(N) sliding-window separable box passes, then composites with
-     * edge-aware luma preservation around the focal subject.
+     * When [subjectMask] (normalized 0..1 person confidence) is provided, uses pixel-accurate
+     * hair/shoulder cutouts; otherwise falls back to the elliptical focus zone.
      */
     fun applyPortraitBokehCpu(
         argb: IntArray,
         width: Int,
         height: Int,
         config: DepthBlurConfig,
+        subjectMask: FloatArray? = null,
+        maskWidth: Int = 0,
+        maskHeight: Int = 0,
     ) {
         val cfg = config.sanitized()
         if (!cfg.isActive || width < 4 || height < 4 || argb.size < width * height) return
@@ -181,7 +185,9 @@ object DepthBlurMath {
             boxBlurVertical(tmpB, bBuf, hw, hh, radiusY)
         }
 
-        // 3. Measure focal-zone reference luma for lightweight edge-aware subject protection.
+        val useMask = subjectMask != null && maskWidth > 1 && maskHeight > 1 && subjectMask.size >= maskWidth * maskHeight
+
+        // 3. Measure focal-zone reference luma for lightweight edge-aware fallback protection.
         val focalPx = (cfg.focalX * (width - 1)).toInt().coerceIn(0, width - 1)
         val focalPy = (cfg.focalY * (height - 1)).toInt().coerceIn(0, height - 1)
         val fp = argb[focalPy * width + focalPx]
@@ -201,7 +207,13 @@ object DepthBlurMath {
 
             for (x in 0 until width) {
                 val nx = x.toFloat() / (width - 1).coerceAtLeast(1)
-                var w = computeBlurWeight(nx, ny, cfg, aspect)
+                var w = if (useMask) {
+                    val personProb = sampleMaskBilinear(subjectMask!!, maskWidth, maskHeight, nx, ny)
+                    // Soft cutout feather keeps hair/shoulders natural without harsh binary edges.
+                    (1f - smoothstep(0.28f, 0.72f, personProb)) * cfg.strength
+                } else {
+                    computeBlurWeight(nx, ny, cfg, aspect)
+                }
                 if (w <= 0.005f) continue
 
                 val idx = rowOff + x
@@ -211,8 +223,7 @@ object DepthBlurMath {
                 val sg = (sp shr 8) and 0xFF
                 val sb = sp and 0xFF
 
-                // Slight edge-aware holdback inside transition feather when pixel luma matches subject.
-                if (w in 0.05f..0.75f) {
+                if (!useMask && w in 0.05f..0.75f) {
                     val sLum = (77 * sr + 150 * sg + 29 * sb) shr 8
                     val diff = abs(sLum - focalLuma)
                     if (diff < 36) {
@@ -243,6 +254,20 @@ object DepthBlurMath {
                 argb[idx] = a or (outR shl 16) or (outG shl 8) or outB
             }
         }
+    }
+
+    private fun sampleMaskBilinear(mask: FloatArray, mw: Int, mh: Int, nx: Float, ny: Float): Float {
+        val fx = (nx * (mw - 1)).coerceIn(0f, (mw - 1).toFloat())
+        val fy = (ny * (mh - 1)).coerceIn(0f, (mh - 1).toFloat())
+        val x0 = fx.toInt()
+        val y0 = fy.toInt()
+        val x1 = min(x0 + 1, mw - 1)
+        val y1 = min(y0 + 1, mh - 1)
+        val tx = fx - x0
+        val ty = fy - y0
+        val top = mask[y0 * mw + x0] * (1f - tx) + mask[y0 * mw + x1] * tx
+        val bot = mask[y1 * mw + x0] * (1f - tx) + mask[y1 * mw + x1] * tx
+        return (top * (1f - ty) + bot * ty).coerceIn(0f, 1f)
     }
 
     private fun boxBlurHorizontal(src: FloatArray, dst: FloatArray, w: Int, h: Int, radius: Int) {

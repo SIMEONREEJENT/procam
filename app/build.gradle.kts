@@ -43,10 +43,11 @@ android {
 }
 dependencies {
     implementation(project(":camera-core"))
-    val camerax = "1.4.1"
+    val camerax = "1.5.3"
     listOf("core", "camera2", "lifecycle", "video", "view", "extensions").forEach {
         implementation("androidx.camera:camera-$it:$camerax")
     }
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.3")

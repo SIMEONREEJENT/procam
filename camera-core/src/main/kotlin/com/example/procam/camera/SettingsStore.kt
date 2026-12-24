@@ -19,6 +19,8 @@ data class PersistedCameraSettings(
     val guide: CompositionGuide = CompositionGuide.NONE,
     val activeProfileName: String? = null,
     val photoHdrMode: PhotoHdrMode = PhotoHdrMode.OFF,
+    val photoFormat: PhotoFormat = PhotoFormat.JPEG,
+    val multiFrameStackEnabled: Boolean = false,
 )
 
 interface SettingsStore {
@@ -43,6 +45,8 @@ object SettingsCodec {
         put("guide", s.guide.name)
         s.activeProfileName?.let { put("activeProfileName", it) }
         put("photoHdrMode", s.photoHdrMode.name)
+        put("photoFormat", s.photoFormat.name)
+        put("multiFrameStackEnabled", s.multiFrameStackEnabled.toString())
     }
 
     fun fromMap(map: Map<String, String>): PersistedCameraSettings = PersistedCameraSettings(
@@ -60,6 +64,8 @@ object SettingsCodec {
         guide = enumOrDefault(map["guide"], CompositionGuide.NONE),
         activeProfileName = map["activeProfileName"],
         photoHdrMode = enumOrDefault(map["photoHdrMode"], PhotoHdrMode.OFF),
+        photoFormat = enumOrDefault(map["photoFormat"], PhotoFormat.JPEG),
+        multiFrameStackEnabled = map["multiFrameStackEnabled"]?.toBooleanStrictOrNull() ?: false,
     )
 
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T =

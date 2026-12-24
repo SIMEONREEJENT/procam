@@ -115,6 +115,32 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
         }
     }
 
+    val activeBlurCfg by (pro?.blurConfig?.collectAsState() ?: remember { mutableStateOf(DepthBlurConfig()) })
+    val activeExtBokeh by (pro?.activeExtensionBokeh?.collectAsState() ?: remember { mutableStateOf(false) })
+
+    // Live ML Kit Selfie Segmentation mask for pixel-accurate Portrait & Cinema GPU bokeh.
+    // Idle cost is zero when blur or ML cutout is off, or when Settings/device bokeh is active.
+    LaunchedEffect(pro, previewViewRef, activeBlurCfg.isRealTimeGpuActive, activeBlurCfg.useMlSegmentation, showSettingsPage, activeExtBokeh) {
+        if (pro != null && activeBlurCfg.isRealTimeGpuActive && activeBlurCfg.useMlSegmentation && !showSettingsPage && !activeExtBokeh) {
+            while (true) {
+                val bmp = previewViewRef?.let { pv ->
+                    runCatching {
+                        val tv = pv.getChildAt(0) as? android.view.TextureView
+                        tv?.getBitmap(192, 256)
+                    }.getOrNull()
+                }
+                if (bmp != null) {
+                    pro.subjectSegmenter.segmentStreamAsync(bmp, recycleOnComplete = true) { mask ->
+                        pro.lutProcessor.setSegmentationMask(mask)
+                    }
+                }
+                delay(110L)
+            }
+        } else {
+            pro?.lutProcessor?.setSegmentationMask(null)
+        }
+    }
+
     LaunchedEffect(levelEnabled, pro) {
         if (levelEnabled) pro?.levelSensor?.start() else pro?.levelSensor?.stop()
     }
@@ -403,9 +429,18 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     }
                     if (s.mode == Mode.PHOTO && pro != null) {
                         val activeHdr by pro.photoHdrMode.collectAsState()
-                        if (activeHdr != PhotoHdrMode.OFF) {
+                        val stackOn by pro.multiFrameStackEnabled.collectAsState()
+                        val photoBadge = when {
+                            pCfg.format == PhotoFormat.RAW_PLUS_JPEG -> "RAW+J"
+                            pCfg.format == PhotoFormat.RAW_DNG -> "RAW"
+                            activeHdr == PhotoHdrMode.ULTRA_HDR -> "UHDR"
+                            activeHdr != PhotoHdrMode.OFF -> "HDR"
+                            stackOn -> "STK3"
+                            else -> null
+                        }
+                        if (photoBadge != null) {
                             Text(
-                                if (activeHdr == PhotoHdrMode.ULTRA_HDR) "UHDR" else "HDR",
+                                photoBadge,
                                 color = Tokens.Accent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,

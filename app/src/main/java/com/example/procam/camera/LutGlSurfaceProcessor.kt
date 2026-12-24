@@ -35,7 +35,9 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
 
     private val lutRef = AtomicReference<LutConfig?>(null)
     private val blurRef = AtomicReference(DepthBlurConfig())
+    private val maskRef = AtomicReference<SegmentationMaskData?>(null)
     private var lutDirty = false
+    private var maskDirty = false
     private var released = false
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -45,7 +47,9 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
     private var program = 0
     private var inputTexId = 0
     private var lutTexId = 0
+    private var maskTexId = 0
     private var lutSizeUniform = 0f
+    private var hasMaskUniform = 0f
 
     // Cached attribute/uniform locations avoid per-frame string lookups on the GL thread.
     private var aPositionLoc = -1
@@ -55,6 +59,8 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
     private var uLutLoc = -1
     private var uUseLutLoc = -1
     private var uLutSizeLoc = -1
+    private var uMaskTexLoc = -1
+    private var uHasMaskLoc = -1
     private var uBlurStrengthLoc = -1
     private var uFocalPointLoc = -1
     private var uFocusRadiusLoc = -1
@@ -80,6 +86,11 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
 
     fun setBlur(config: DepthBlurConfig) {
         blurRef.set(config.sanitized())
+    }
+
+    fun setSegmentationMask(mask: SegmentationMaskData?) {
+        maskRef.set(mask)
+        glHandler.post { maskDirty = true }
     }
 
     fun createCameraEffect(bakeIntoVideo: Boolean, onError: (Throwable) -> Unit): CameraEffect {
@@ -145,8 +156,8 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             inputSurfaceTexture?.release()
             inputSurface?.release()
             if (program != 0) GLES20.glDeleteProgram(program)
-            if (inputTexId != 0 || lutTexId != 0) {
-                GLES20.glDeleteTextures(2, intArrayOf(inputTexId, lutTexId), 0)
+            if (inputTexId != 0 || lutTexId != 0 || maskTexId != 0) {
+                GLES20.glDeleteTextures(3, intArrayOf(inputTexId, lutTexId, maskTexId), 0)
             }
             if (eglDisplay !== EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
@@ -168,9 +179,14 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             uploadLutTexture(lutRef.get())
             lutDirty = false
         }
+        if (maskDirty) {
+            uploadMaskTexture(maskRef.get())
+            maskDirty = false
+        }
         val activeLut = lutRef.get()
         val blur = blurRef.get()
         val blurStrength = if (blur.isRealTimeGpuActive) blur.strength else 0f
+        val useMask = if (blur.isRealTimeGpuActive && blur.useMlSegmentation && hasMaskUniform > 0.5f) 1f else 0f
 
         outputs.forEach { (output, target) ->
             val w = output.size.width.coerceAtLeast(1)
@@ -189,6 +205,7 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, outputMatrix, 0)
             GLES20.glUniform1f(uUseLutLoc, if (activeLut != null && lutSizeUniform >= 2f) 1f else 0f)
             GLES20.glUniform1f(uLutSizeLoc, lutSizeUniform)
+            GLES20.glUniform1f(uHasMaskLoc, useMask)
 
             GLES20.glUniform1f(uBlurStrengthLoc, blurStrength)
             GLES20.glUniform2f(uFocalPointLoc, blur.focalX, 1f - blur.focalY)
@@ -214,10 +231,43 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
             GLES20.glUniform1i(uLutLoc, 1)
 
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
+            GLES20.glUniform1i(uMaskTexLoc, 2)
+
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)
         }
         EGL14.eglMakeCurrent(eglDisplay, eglSurfaceDummy, eglSurfaceDummy, eglContext)
+    }
+
+    private fun uploadMaskTexture(mask: SegmentationMaskData?) {
+        if (mask == null || mask.width <= 1 || mask.height <= 1) {
+            hasMaskUniform = 0f
+            return
+        }
+        val count = mask.width * mask.height
+        val buf = ByteBuffer.allocateDirect(count).order(ByteOrder.nativeOrder())
+        for (i in 0 until count) {
+            val v = (mask.probabilities[i].coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+            buf.put(v.toByte())
+        }
+        buf.position(0)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D,
+            0,
+            GLES20.GL_LUMINANCE,
+            mask.width,
+            mask.height,
+            0,
+            GLES20.GL_LUMINANCE,
+            GLES20.GL_UNSIGNED_BYTE,
+            buf,
+        )
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
+        hasMaskUniform = 1f
     }
 
     private fun uploadLutTexture(lut: LutConfig?) {
@@ -275,6 +325,8 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
         uLutLoc = GLES20.glGetUniformLocation(program, "uLut")
         uUseLutLoc = GLES20.glGetUniformLocation(program, "uUseLut")
         uLutSizeLoc = GLES20.glGetUniformLocation(program, "uLutSize")
+        uMaskTexLoc = GLES20.glGetUniformLocation(program, "uMaskTex")
+        uHasMaskLoc = GLES20.glGetUniformLocation(program, "uHasMask")
         uBlurStrengthLoc = GLES20.glGetUniformLocation(program, "uBlurStrength")
         uFocalPointLoc = GLES20.glGetUniformLocation(program, "uFocalPoint")
         uFocusRadiusLoc = GLES20.glGetUniformLocation(program, "uFocusRadius")
@@ -285,10 +337,11 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
         uEllipticalScaleLoc = GLES20.glGetUniformLocation(program, "uEllipticalScale")
         uBlurStepLoc = GLES20.glGetUniformLocation(program, "uBlurStep")
 
-        val tex = IntArray(2)
-        GLES20.glGenTextures(2, tex, 0)
+        val tex = IntArray(3)
+        GLES20.glGenTextures(3, tex, 0)
         inputTexId = tex[0]
         lutTexId = tex[1]
+        maskTexId = tex[2]
 
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, inputTexId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -297,6 +350,12 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
@@ -369,6 +428,8 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             uniform sampler2D uLut;
             uniform float uUseLut;
             uniform float uLutSize;
+            uniform sampler2D uMaskTex;
+            uniform float uHasMask;
             uniform float uBlurStrength;
             uniform vec2 uFocalPoint;
             uniform float uFocusRadius;
@@ -419,9 +480,16 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
                 vec4 src = texture2D(uTexture, vTexCoord);
                 vec3 color = src.rgb;
                 if (uBlurStrength > 0.01) {
-                    vec2 d = (vScreenCoord - uFocalPoint) * vec2(uAspect * uEllipticalScale.x, uEllipticalScale.y);
-                    float dist = length(d);
-                    float coc = smoothstep(uFocusRadius, uFocusRadius + uEdgeSoftness, dist) * uBlurStrength;
+                    float coc;
+                    if (uHasMask > 0.5) {
+                        // Mask originates from Bitmap row 0 = top; flip Y to match vScreenCoord (0 = bottom).
+                        float personProb = texture2D(uMaskTex, vec2(vScreenCoord.x, 1.0 - vScreenCoord.y)).r;
+                        coc = (1.0 - smoothstep(0.28, 0.72, personProb)) * uBlurStrength;
+                    } else {
+                        vec2 d = (vScreenCoord - uFocalPoint) * vec2(uAspect * uEllipticalScale.x, uEllipticalScale.y);
+                        float dist = length(d);
+                        coc = smoothstep(uFocusRadius, uFocusRadius + uEdgeSoftness, dist) * uBlurStrength;
+                    }
                     // Early-out keeps the sharp subject zone at 1 texture fetch (cool GPU & fast FPS).
                     if (coc > 0.02) {
                         vec3 blurred = sampleBokeh(vTexCoord, src.rgb, coc);
