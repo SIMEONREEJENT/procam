@@ -69,6 +69,7 @@ class Camera2ManualControlAdapter {
     private var flatToneCurveRequested = false
     private var previouslyAppliedFlatCurve = false
     private var previouslyAppliedManualColorCorrection = false
+    private var previouslyAppliedFaceDetect = false
 
     @Volatile private var meteredColorTransform: ColorSpaceTransform? = null
     @Volatile private var meteredAutoGains: RgbGains? = null
@@ -107,6 +108,7 @@ class Camera2ManualControlAdapter {
         smoothZoom.cancel()
         previouslyAppliedFlatCurve = false
         previouslyAppliedManualColorCorrection = false
+        previouslyAppliedFaceDetect = false
     }
 
     /** Throttled to ~2 Hz so Camera2 CaptureCallback never heats up the phone via 60fps UI recomposition. */
@@ -197,6 +199,7 @@ class Camera2ManualControlAdapter {
             }
         } else {
             frozenReferenceGains = null
+            lastColorCorrectionUpdateMs = 0L
             loggedManualWbSession = false
         }
         mutate { ManualControlEngine.setWhiteBalanceMode(it, mode) }
@@ -289,6 +292,7 @@ class Camera2ManualControlAdapter {
             noiseReductionMode = nrCandidate,
             edgeMode = edgeCandidate,
             faceDetectMode = faceCandidate,
+            previouslyHadFaceDetect = previouslyAppliedFaceDetect,
         )
         if (!force && plan == lastAppliedPlan) return
         lastAppliedPlan = plan
@@ -370,8 +374,12 @@ class Camera2ManualControlAdapter {
         plan.overrideEdgeMode?.let { edge ->
             builder.setCaptureRequestOption(CaptureRequest.EDGE_MODE, mapEdgeMode(edge))
         }
-        plan.overrideFaceDetectMode?.let { fd ->
-            builder.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, mapFaceDetectMode(fd))
+        if (plan.overrideFaceDetectMode != null) {
+            builder.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, mapFaceDetectMode(plan.overrideFaceDetectMode!!))
+            previouslyAppliedFaceDetect = true
+        } else if (plan.clearFaceDetectToOff) {
+            builder.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF)
+            previouslyAppliedFaceDetect = false
         }
 
         Camera2CameraControl.from(camera.cameraControl).setCaptureRequestOptions(builder.build())

@@ -101,6 +101,15 @@ class CameraXController(private val context: Context) : CameraController {
     private val _detectedFaces = MutableStateFlow<List<DetectedFace>>(emptyList())
     val detectedFaces = _detectedFaces.asStateFlow()
 
+    private val _faceSensorAspect = MutableStateFlow(0.75f)
+    val faceSensorAspect = _faceSensorAspect.asStateFlow()
+
+    private val _activeLutName = MutableStateFlow<String?>(null)
+    val activeLutName = _activeLutName.asStateFlow()
+
+    private val _activeLutBake = MutableStateFlow(false)
+    val activeLutBake = _activeLutBake.asStateFlow()
+
     private val _enhancePreset = MutableStateFlow(EnhancePreset.OFF)
     val enhancePreset = _enhancePreset.asStateFlow()
 
@@ -329,9 +338,35 @@ class CameraXController(private val context: Context) : CameraController {
                 val usingExtensionBokeh = usingVendorExtension && extensionMode == ExtensionMode.BOKEH
 
                 val previewBuilder = Preview.Builder()
+                val previewExt = Camera2Interop.Extender(previewBuilder)
+                val initialFaceMode = if (_faceTrackingConfig.value.enabled) {
+                    when {
+                        lensCaps?.faceDetectModes?.contains(FaceDetectMode.FULL) == true -> FaceDetectMode.FULL
+                        lensCaps?.faceDetectModes?.contains(FaceDetectMode.SIMPLE) == true -> FaceDetectMode.SIMPLE
+                        else -> FaceDetectMode.OFF
+                    }
+                } else FaceDetectMode.OFF
+                if (initialFaceMode != FaceDetectMode.OFF) {
+                    val code = if (initialFaceMode == FaceDetectMode.FULL) {
+                        android.hardware.camera2.CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL
+                    } else {
+                        android.hardware.camera2.CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
+                    }
+                    previewExt.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, code)
+                }
+                val rotatedSensorAspect = lensCaps?.activeArraySize?.let { arr ->
+                    val rot = ((lensCaps.sensorOrientationDegrees % 360) + 360) % 360
+                    if (rot == 90 || rot == 270) {
+                        arr.height.toFloat() / arr.width.coerceAtLeast(1).toFloat()
+                    } else {
+                        arr.width.toFloat() / arr.height.coerceAtLeast(1).toFloat()
+                    }
+                } ?: 0.75f
+                _faceSensorAspect.value = rotatedSensorAspect
+
                 // Feed live metered ISO, shutter speed, and AUTO color correction transform/gains back into
                 // manualControls so Auto->Manual transitions smoothly without black frames or green casts.
-                Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(
+                previewExt.setSessionCaptureCallback(
                     object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(
                             session: CameraCaptureSession,
@@ -357,17 +392,24 @@ class CameraXController(private val context: Context) : CameraController {
                                     val rawFaces = result.get(CaptureResult.STATISTICS_FACES)
                                     val mapped = rawFaces?.mapNotNull { f ->
                                         val b = f.bounds ?: return@mapNotNull null
+                                        if (b.width() <= 0 || b.height() <= 0) return@mapNotNull null
                                         val rect = FaceCoordinateMapper.mapRect(
                                             b.left, b.top, b.right, b.bottom,
                                             0, 0, arr.width, arr.height, rot, useFront,
                                         )
-                                        val le = f.leftEyePosition?.let {
+                                        val le = f.leftEyePosition?.takeIf {
+                                            FaceCoordinateMapper.isInsideActiveArray(it.x, it.y, arr.width, arr.height)
+                                        }?.let {
                                             FaceCoordinateMapper.mapPoint(it.x.toFloat(), it.y.toFloat(), 0, 0, arr.width, arr.height, rot, useFront)
                                         }
-                                        val re = f.rightEyePosition?.let {
+                                        val re = f.rightEyePosition?.takeIf {
+                                            FaceCoordinateMapper.isInsideActiveArray(it.x, it.y, arr.width, arr.height)
+                                        }?.let {
                                             FaceCoordinateMapper.mapPoint(it.x.toFloat(), it.y.toFloat(), 0, 0, arr.width, arr.height, rot, useFront)
                                         }
-                                        val m = f.mouthPosition?.let {
+                                        val m = f.mouthPosition?.takeIf {
+                                            FaceCoordinateMapper.isInsideActiveArray(it.x, it.y, arr.width, arr.height)
+                                        }?.let {
                                             FaceCoordinateMapper.mapPoint(it.x.toFloat(), it.y.toFloat(), 0, 0, arr.width, arr.height, rot, useFront)
                                         }
                                         DetectedFace(f.id, f.score, rect, le, re, m)
@@ -392,8 +434,10 @@ class CameraXController(private val context: Context) : CameraController {
                                             lastEyeAfTarget = eyeTarget
                                             val pv = view
                                             if (pv != null && pv.width > 0 && pv.height > 0) {
-                                                val tx = eyeTarget.x * pv.width
-                                                val ty = eyeTarget.y * pv.height
+                                                val viewAspect = pv.width.toFloat() / pv.height.toFloat()
+                                                val projected = FaceCoordinateMapper.projectToFillCenter(eyeTarget, rotatedSensorAspect, viewAspect)
+                                                val tx = (projected.x * pv.width).coerceIn(1f, (pv.width - 1).toFloat())
+                                                val ty = (projected.y * pv.height).coerceIn(1f, (pv.height - 1).toFloat())
                                                 executor.execute {
                                                     val pt = pv.meteringPointFactory.createPoint(tx, ty)
                                                     camera?.cameraControl?.startFocusAndMetering(
@@ -423,6 +467,7 @@ class CameraXController(private val context: Context) : CameraController {
                     lastEffectivePhotoConfig = resolvedPhoto
 
                     val imgBuilder = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                         .setTargetRotation(request.rotation)
                         .setFlashMode(ImageCapture.FLASH_MODE_OFF)
                     val ratio = when (resolvedPhoto.aspectRatio) {
@@ -578,6 +623,7 @@ class CameraXController(private val context: Context) : CameraController {
                 if (lensCaps != null) {
                     manualControls.bind(bound, lensCaps, request.mode)
                     manualControls.setFlatToneCurve(_activeColorProfile.value == ColorProfile.FLAT_TONE_CURVE)
+                    manualControls.setFaceDetectMode(initialFaceMode)
                 }
 
                 val exposure = bound.cameraInfo.exposureState
@@ -994,6 +1040,8 @@ class CameraXController(private val context: Context) : CameraController {
 
     fun setLut(lut: LutConfig?) {
         activeLut = lut
+        _activeLutName.value = lut?.title
+        _activeLutBake.value = lut?.bakeIntoRecording == true
         lutProcessor.setLut(lut)
         if (!engine.state.busy) engine.retry()
     }
@@ -1117,6 +1165,14 @@ class CameraXController(private val context: Context) : CameraController {
         lutProcessor.setBlur(next)
         if (!next.isRealTimeGpuActive || !next.useMlSegmentation) {
             lutProcessor.setSegmentationMask(null)
+        }
+        // Automatically engage Face/Eye tracking when entering Portrait mode on capable lenses.
+        if (prev.mode != BlurMode.PORTRAIT && next.mode == BlurMode.PORTRAIT && !_faceTrackingConfig.value.enabled) {
+            val caps = _currentLensCapabilities.value
+            val hasFace = (caps?.maxFaceCount ?: 0) > 0 && caps?.faceDetectModes?.any { it != FaceDetectMode.OFF } == true
+            if (hasFace) {
+                setFaceTrackingConfig(FaceTrackingConfig(enabled = true, eyeAfEnabled = true, linkBlurToFace = true))
+            }
         }
 
         val needRebindForEffect = prev.isRealTimeGpuActive != next.isRealTimeGpuActive ||

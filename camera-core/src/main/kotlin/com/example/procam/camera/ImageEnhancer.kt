@@ -27,28 +27,35 @@ enum class EnhancePreset(
     val denoise: Float,
     val sharpen: Float,
     val clarity: Float,
+    val contrast: Float,
+    val vibrance: Float,
     val microTone: Boolean,
 ) {
-    OFF("Off", 0f, 0f, 0f, false),
-    NATURAL("Natural", 0.25f, 0.28f, 0.18f, true),
-    CRISP("Crisp", 0.18f, 0.55f, 0.38f, true),
-    LOW_LIGHT("Low Light", 0.72f, 0.32f, 0.15f, true),
+    OFF("Off", 0f, 0f, 0f, 0f, 0f, false),
+    NATURAL("Natural", 0.22f, 0.28f, 0.20f, 0.22f, 0.22f, true),
+    CRISP("Vivid", 0.16f, 0.48f, 0.34f, 0.38f, 0.42f, true),
+    LOW_LIGHT("Low Light", 0.70f, 0.30f, 0.16f, 0.20f, 0.18f, true),
 }
 
 data class ImageEnhanceConfig(
     val denoise: Float = 0f,
     val sharpen: Float = 0f,
     val clarity: Float = 0f,
+    val contrast: Float = 0f,
+    val vibrance: Float = 0f,
     val microToneBalance: Boolean = false,
     val faceAware: Boolean = true,
 ) {
     val isActive: Boolean
-        get() = denoise > 0.01f || sharpen > 0.01f || clarity > 0.01f || microToneBalance
+        get() = denoise > 0.01f || sharpen > 0.01f || clarity > 0.01f ||
+            contrast > 0.01f || vibrance > 0.01f || microToneBalance
 
     fun sanitized(): ImageEnhanceConfig = copy(
         denoise = denoise.coerceIn(0f, 1f),
         sharpen = sharpen.coerceIn(0f, 1f),
         clarity = clarity.coerceIn(0f, 1f),
+        contrast = contrast.coerceIn(0f, 1f),
+        vibrance = vibrance.coerceIn(0f, 1f),
     )
 
     companion object {
@@ -56,6 +63,8 @@ data class ImageEnhanceConfig(
             denoise = preset.denoise,
             sharpen = preset.sharpen,
             clarity = preset.clarity,
+            contrast = preset.contrast,
+            vibrance = preset.vibrance,
             microToneBalance = preset.microTone,
         )
     }
@@ -225,12 +234,32 @@ object ImageEnhancer {
             yClarified
         }
 
-        // Convert YCbCr -> packed ARGB in place.
+        // 4b. Optional filmic S-curve contrast on luma.
+        if (cfg.contrast > 0.01f) {
+            val cMix = cfg.contrast * 0.60f
+            for (i in 0 until count) {
+                val n = (yFinal[i] / 255f).coerceIn(0f, 1f)
+                val s = n * n * (3f - 2f * n)
+                yFinal[i] = ((n * (1f - cMix) + s * cMix) * 255f).coerceIn(0f, 255f)
+            }
+        }
+
+        // Convert YCbCr -> packed ARGB in place, with optional skin-tone-safe vibrance boost.
+        val vibAmt = cfg.vibrance * 0.72f
         for (i in 0 until count) {
             val a = argb[i] and 0xFF000000.toInt()
             val yy = yFinal[i]
-            val cb = cbPlane[i] - 128f
-            val cr = crPlane[i] - 128f
+            var cb = cbPlane[i] - 128f
+            var cr = crPlane[i] - 128f
+            if (vibAmt > 0.005f) {
+                val chroma = hypot(cb.toDouble(), cr.toDouble()).toFloat()
+                val satNorm = (chroma / 110f).coerceIn(0f, 1f)
+                // Boost muted tones more than saturated ones; protect warm skin-tone hue quadrant (cr > 0, cb < 0).
+                val skinGuard = if (cr > 6f && cb < -4f && chroma < 55f) 0.45f else 1f
+                val boost = 1f + vibAmt * (1f - satNorm * 0.65f) * skinGuard
+                cb *= boost
+                cr *= boost
+            }
             val r = (yy + 1.402f * cr).toInt().coerceIn(0, 255)
             val g = (yy - 0.344136f * cb - 0.714136f * cr).toInt().coerceIn(0, 255)
             val b = (yy + 1.772f * cb).toInt().coerceIn(0, 255)
@@ -262,11 +291,11 @@ object ImageEnhancer {
             i += step
         }
         if (samples <= 0) return
-        val lo = percentile(hist, samples, 0.01f).toFloat().coerceAtMost(28f)
-        val hi = percentile(hist, samples, 0.99f).toFloat().coerceAtLeast(225f)
-        val span = (hi - lo).coerceAtLeast(180f)
-        // Blend only 40% toward full stretch so contrast stays natural, never harsh.
-        val mix = 0.40f
+        // Anchor true black point cleanly up to ~36 so hazy/washed shadows regain depth without crushing.
+        val lo = percentile(hist, samples, 0.01f).toFloat().coerceAtMost(36f)
+        val hi = percentile(hist, samples, 0.99f).toFloat().coerceAtLeast(218f)
+        val span = (hi - lo).coerceAtLeast(165f)
+        val mix = 0.45f
         for (idx in yPlane.indices) {
             val orig = yPlane[idx]
             val stretched = ((orig - lo) / span * 255f).coerceIn(0f, 255f)

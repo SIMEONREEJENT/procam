@@ -15,13 +15,15 @@ import java.util.concurrent.Executor
 
 data class PostProcessRequest(
     val applySingleFrameHdr: Boolean = false,
+    val isPreFusedHdr: Boolean = false,
     val enhanceConfig: ImageEnhanceConfig = ImageEnhanceConfig(),
     val blurConfig: DepthBlurConfig = DepthBlurConfig(),
     val detectedFaces: List<DetectedFace> = emptyList(),
     val outputPrefix: String = "PRO",
 ) {
     val hasAnyStage: Boolean
-        get() = applySingleFrameHdr || enhanceConfig.isActive || (blurConfig.mode == BlurMode.PORTRAIT && blurConfig.isActive)
+        get() = applySingleFrameHdr || isPreFusedHdr || enhanceConfig.isActive ||
+            (blurConfig.mode == BlurMode.PORTRAIT && blurConfig.isActive)
 }
 
 /**
@@ -153,7 +155,10 @@ class AndroidPostProcessPipeline(
         mask: SegmentationMaskData?,
     ): Pair<String, String> {
         val stages = mutableListOf<String>()
-        if (request.applySingleFrameHdr) {
+        if (request.isPreFusedHdr) {
+            HdrImageProcessor.finishAfterFusion(pixels)
+            stages += "HDR3"
+        } else if (request.applySingleFrameHdr) {
             val range = HdrImageProcessor.analyzeScene(pixels)
             HdrImageProcessor.applyToneMap(pixels, HdrImageProcessor.autoParams(range))
             stages += "HDR"
@@ -168,8 +173,13 @@ class AndroidPostProcessPipeline(
                 subjectMask = mask?.probabilities,
                 maskWidth = mask?.width ?: 0,
                 maskHeight = mask?.height ?: 0,
+                faces = request.detectedFaces,
             )
-            stages += if (mask != null) "ML Portrait (${request.blurConfig.fStopLabel()})" else "Portrait (${request.blurConfig.fStopLabel()})"
+            stages += when {
+                mask != null -> "ML Portrait (${request.blurConfig.fStopLabel()})"
+                request.detectedFaces.isNotEmpty() -> "Face Portrait (${request.blurConfig.fStopLabel()})"
+                else -> "Portrait (${request.blurConfig.fStopLabel()})"
+            }
         }
         val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         outBmp.setPixels(pixels, 0, w, 0, 0, w, h)

@@ -97,5 +97,50 @@ class FaceAndEnhancerTest {
         assertEquals(NoiseReductionSetting.MINIMAL, activePlan.overrideNoiseReductionMode)
         assertEquals(EdgeModeSetting.OFF, activePlan.overrideEdgeMode)
         assertEquals(FaceDetectMode.FULL, activePlan.overrideFaceDetectMode)
+
+        val clearedPlan = Camera2OverridePolicy.build(
+            base, false, false, false,
+            faceDetectMode = FaceDetectMode.OFF,
+            previouslyHadFaceDetect = true,
+        )
+        assertEquals(null, clearedPlan.overrideFaceDetectMode)
+        assertTrue(clearedPlan.clearFaceDetectToOff)
+    }
+
+    @Test fun fillCenterProjectionAndLandmarkBoundsWork() {
+        // 3:4 buffer (0.75) displayed on 9:18 phone view (0.5) crops 1/3 horizontally (1/6 each side).
+        val center = FaceCoordinateMapper.projectToFillCenter(NormPoint(0.5f, 0.5f), srcAspect = 0.75f, dstAspect = 0.5f)
+        assertEquals(0.5f, center.x, 0.001f)
+        assertEquals(0.5f, center.y, 0.001f)
+        val leftEdge = FaceCoordinateMapper.projectToFillCenter(NormPoint(1f / 6f, 0.5f), srcAspect = 0.75f, dstAspect = 0.5f)
+        assertEquals(0.0f, leftEdge.x, 0.005f)
+
+        assertTrue(FaceCoordinateMapper.isInsideActiveArray(500, 400, 4000, 3000))
+        assertFalse(FaceCoordinateMapper.isInsideActiveArray(-1000, -1000, 4000, 3000))
+    }
+
+    @Test fun hdrFinishAfterFusionKeepsBlacksDeepAndEnhancesContrast() {
+        // Washed-out gray image ranging 45..205 should stretch toward deep blacks & bright highlights.
+        val pixels = IntArray(200) { i ->
+            val v = 45 + (i * 160) / 199
+            0xFF000000.toInt() or (v shl 16) or (v shl 8) or v
+        }
+        HdrImageProcessor.finishAfterFusion(pixels)
+        val dark = pixels.first() and 0xFF
+        val bright = pixels.last() and 0xFF
+        assertTrue("Expected deeper shadow anchor (< 28), got $dark", dark < 28)
+        assertTrue("Expected brighter highlight anchor (> 235), got $bright", bright > 235)
+    }
+
+    @Test fun imageEnhancerVibranceBoostsMutedColor() {
+        // Slightly tinted muted green-blue pixel.
+        val pixels = IntArray(16 * 16) { 0xFF608078.toInt() }
+        val origSpread = abs(((pixels[0] shr 8) and 0xFF) - ((pixels[0] shr 16) and 0xFF))
+        ImageEnhancer.enhance(
+            pixels, 16, 16,
+            ImageEnhanceConfig(vibrance = 0.7f, contrast = 0f, denoise = 0f, sharpen = 0f, clarity = 0f),
+        )
+        val afterSpread = abs(((pixels[0] shr 8) and 0xFF) - ((pixels[0] shr 16) and 0xFF))
+        assertTrue("Expected vibrance to increase chroma spread ($origSpread -> $afterSpread)", afterSpread > origSpread)
     }
 }

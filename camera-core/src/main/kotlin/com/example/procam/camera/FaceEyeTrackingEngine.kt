@@ -35,16 +35,21 @@ data class DetectedFace(
 
 data class FaceTrackingConfig(
     val enabled: Boolean = false,
-    val eyeAfEnabled: Boolean = false,
+    val eyeAfEnabled: Boolean = true,
     val linkBlurToFace: Boolean = true,
 )
 
 /**
  * Pure coordinate mapper from Camera2 sensor active-array coordinates into normalized
- * portrait viewfinder coordinates (0..1, origin top-left), accounting for sensor rotation
- * and front-camera mirroring.
+ * portrait viewfinder coordinates (0..1, origin top-left), accounting for sensor rotation,
+ * front-camera mirroring, and PreviewView FILL_CENTER aspect-ratio cropping.
  */
 object FaceCoordinateMapper {
+    fun isInsideActiveArray(rawX: Int, rawY: Int, arrayWidth: Int, arrayHeight: Int): Boolean {
+        if (arrayWidth <= 0 || arrayHeight <= 0) return false
+        return rawX in 0..arrayWidth && rawY in 0..arrayHeight
+    }
+
     fun mapPoint(
         rawX: Float,
         rawY: Float,
@@ -108,18 +113,58 @@ object FaceCoordinateMapper {
             bottom = maxOf(p1.y, p2.y),
         )
     }
+
+    /**
+     * Projects a normalized point from the rotated camera buffer aspect ratio (e.g. 3:4)
+     * into a PreviewView using FILL_CENTER scaling (e.g. 9:19.5), compensating for cropped margins.
+     */
+    fun projectToFillCenter(
+        pt: NormPoint,
+        srcAspect: Float,
+        dstAspect: Float,
+    ): NormPoint {
+        if (srcAspect <= 0.01f || dstAspect <= 0.01f) return pt
+        return if (srcAspect > dstAspect) {
+            // Buffer is wider than view -> left/right edges are cropped symmetrically.
+            val visibleW = dstAspect / srcAspect
+            val cropX = (1f - visibleW) * 0.5f
+            NormPoint((pt.x - cropX) / visibleW, pt.y)
+        } else {
+            // Buffer is taller than view -> top/bottom edges are cropped symmetrically.
+            val visibleH = srcAspect / dstAspect
+            val cropY = (1f - visibleH) * 0.5f
+            NormPoint(pt.x, (pt.y - cropY) / visibleH)
+        }
+    }
+
+    fun projectRectToFillCenter(
+        rect: NormRect,
+        srcAspect: Float,
+        dstAspect: Float,
+    ): NormRect {
+        val tl = projectToFillCenter(NormPoint(rect.left, rect.top), srcAspect, dstAspect)
+        val br = projectToFillCenter(NormPoint(rect.right, rect.bottom), srcAspect, dstAspect)
+        return NormRect(
+            left = minOf(tl.x, br.x),
+            top = minOf(tl.y, br.y),
+            right = maxOf(tl.x, br.x),
+            bottom = maxOf(tl.y, br.y),
+        )
+    }
 }
 
 /** Selects the best Eye-AF / portrait-blur focus target with simple hysteresis to prevent focus hunting. */
 object EyeAfTargetSelector {
-    fun pickTarget(faces: List<DetectedFace>, preferredX: Float = 0.5f, preferredY: Float = 0.42f): NormPoint? {
+    fun pickBestFace(faces: List<DetectedFace>, preferredX: Float = 0.5f, preferredY: Float = 0.42f): DetectedFace? {
         if (faces.isEmpty()) return null
-        val bestFace = faces.maxByOrNull { f ->
-            // Favor larger faces closer to center / user preference.
+        return faces.maxByOrNull { f ->
             val d = hypot(f.bounds.centerX - preferredX, f.bounds.centerY - preferredY)
             f.bounds.area * 2.5f - d * 0.25f + (f.score / 250f)
-        } ?: return null
+        }
+    }
 
+    fun pickTarget(faces: List<DetectedFace>, preferredX: Float = 0.5f, preferredY: Float = 0.42f): NormPoint? {
+        val bestFace = pickBestFace(faces, preferredX, preferredY) ?: return null
         val eyes = listOfNotNull(bestFace.leftEye, bestFace.rightEye)
         if (eyes.isNotEmpty()) {
             return eyes.minByOrNull { e -> hypot(e.x - preferredX, e.y - preferredY) }
@@ -129,7 +174,7 @@ object EyeAfTargetSelector {
         return NormPoint(bestFace.bounds.centerX.coerceIn(0.05f, 0.95f), eyeY)
     }
 
-    fun shouldRefocus(previous: NormPoint?, candidate: NormPoint, minDelta: Float = 0.045f): Boolean {
+    fun shouldRefocus(previous: NormPoint?, candidate: NormPoint, minDelta: Float = 0.04f): Boolean {
         if (previous == null) return true
         return abs(candidate.x - previous.x) > minDelta || abs(candidate.y - previous.y) > minDelta
     }

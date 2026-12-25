@@ -367,6 +367,7 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                 val ftCfg by pro.faceTrackingConfig.collectAsState()
                 FaceTrackingOverlay(
                     facesFlow = pro.detectedFaces,
+                    sensorAspectFlow = pro.faceSensorAspect,
                     enabled = ftCfg.enabled && !cleanScreen.cleanFeedEnabled,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -418,7 +419,7 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     showWaveform = monitorConfig.waveformEnabled,
                     showParade = paradeEnabled,
                     showVectorscope = vectorscopeEnabled,
-                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 46.dp),
                 )
             }
 
@@ -428,9 +429,9 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                 Row(
                     Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 10.dp)
+                        .padding(top = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Tokens.Record.copy(alpha = 0.85f))
+                        .background(Tokens.Record.copy(alpha = 0.88f))
                         .padding(horizontal = 10.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -440,69 +441,78 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                 }
             }
 
-            // Minimal subtle top-right quick Flash / Audio / Scopes pill (1-tap flash testing!)
+            // Clean top viewfinder quick-action strip: active capture badges on left, key toggles on right.
             if (!cleanScreen.cleanFeedEnabled) {
                 Row(
-                    Modifier.align(Alignment.TopEnd).padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (pro != null) {
-                        BlurStatusPill(
-                            blurFlow = pro.blurConfig,
-                            drawerOpen = activeDrawer == ActiveDrawer.BLUR,
-                            onClick = { toggleDrawer(ActiveDrawer.BLUR) },
-                        )
-                    }
-                    if (s.mode == Mode.PHOTO && pro != null) {
-                        val activeHdr by pro.photoHdrMode.collectAsState()
-                        val stackOn by pro.multiFrameStackEnabled.collectAsState()
-                        val photoBadge = when {
-                            pCfg.format == PhotoFormat.RAW_PLUS_JPEG -> "RAW+J"
-                            pCfg.format == PhotoFormat.RAW_DNG -> "RAW"
-                            activeHdr == PhotoHdrMode.ULTRA_HDR -> "UHDR"
-                            activeHdr != PhotoHdrMode.OFF -> "HDR"
-                            stackOn -> "STK3"
-                            else -> null
+                    // Left: live status badges (tap to jump to HDR/Format drawer)
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (s.mode == Mode.PHOTO && pro != null) {
+                            val activeHdr by pro.photoHdrMode.collectAsState()
+                            val stackOn by pro.multiFrameStackEnabled.collectAsState()
+                            val photoBadge = when {
+                                pCfg.format == PhotoFormat.RAW_PLUS_JPEG -> "RAW+J"
+                                pCfg.format == PhotoFormat.RAW_DNG -> "RAW"
+                                activeHdr == PhotoHdrMode.ULTRA_HDR -> "UHDR"
+                                activeHdr != PhotoHdrMode.OFF -> activeHdr.label
+                                stackOn -> "STK3"
+                                else -> "HDR"
+                            }
+                            val badgeActive = pCfg.format != PhotoFormat.JPEG || activeHdr != PhotoHdrMode.OFF || stackOn || activeDrawer == ActiveDrawer.HDR
+                            QuickPill(photoBadge, badgeActive) { toggleDrawer(ActiveDrawer.HDR) }
                         }
-                        if (photoBadge != null) {
-                            Text(
-                                photoBadge,
-                                color = Tokens.Accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Tokens.PillBg)
-                                    .clickable { toggleDrawer(ActiveDrawer.FPS) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                        if (pro != null) {
+                            val enhPreset by pro.enhancePreset.collectAsState()
+                            val lutName by pro.activeLutName.collectAsState()
+                            val colorActive = enhPreset != EnhancePreset.OFF || lutName != null || activeDrawer == ActiveDrawer.LUT
+                            val colorLabel = when {
+                                lutName != null -> "LUT"
+                                enhPreset != EnhancePreset.OFF -> enhPreset.label
+                                else -> "Color"
+                            }
+                            QuickPill(colorLabel, colorActive) { toggleDrawer(ActiveDrawer.LUT) }
+                        }
+                    }
+
+                    Spacer(Modifier.width(8.dp))
+
+                    // Right: Blur / Face-Eye / Flash / Settings
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (pro != null) {
+                            BlurStatusPill(
+                                blurFlow = pro.blurConfig,
+                                drawerOpen = activeDrawer == ActiveDrawer.BLUR,
+                                onClick = { toggleDrawer(ActiveDrawer.BLUR) },
                             )
+                            val ftCfg by pro.faceTrackingConfig.collectAsState()
+                            QuickPill(
+                                label = if (ftCfg.enabled && ftCfg.eyeAfEnabled) "Eye AF" else "Face",
+                                active = ftCfg.enabled || activeDrawer == ActiveDrawer.FACE,
+                            ) { toggleDrawer(ActiveDrawer.FACE) }
                         }
-                    }
-                    if (s.hasFlash) {
-                        Text(
-                            if (s.flashOn) "FL ON" else "FL",
-                            color = if (s.flashOn) Tokens.Accent else Color.White.copy(alpha = 0.78f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Tokens.PillBg)
-                                .clickable(enabled = !s.capturing) { camera.toggleFlash() }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                    if (pro != null) {
-                        Text(
-                            "Settings",
-                            color = if (showSettingsPage) Tokens.Accent else Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xB3000000))
-                                .clickable { showSettingsPage = true }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
+                        if (s.hasFlash) {
+                            QuickPill(
+                                label = if (s.flashOn) "FL ON" else "FL",
+                                active = s.flashOn,
+                                enabled = !s.capturing,
+                            ) { camera.toggleFlash() }
+                        }
+                        if (pro != null) {
+                            QuickPill("Settings", showSettingsPage) { showSettingsPage = true }
+                        }
                     }
                 }
             }
@@ -517,7 +527,7 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                 )
             }
 
-            // Dual sleek white horizontal audio bars along the bottom edge of the viewfinder (exact reference match!)
+            // Dual sleek white horizontal audio bars along the bottom edge of the viewfinder
             if (pro != null && levelMetersEnabled && !cleanScreen.cleanFeedEnabled) {
                 DualAudioBars(
                     levelFlow = pro.audioEngine.level,
@@ -586,7 +596,7 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
             }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = !cleanScreen.cleanFeedEnabled && activeDrawer in setOf(ActiveDrawer.LUT, ActiveDrawer.BLUR, ActiveDrawer.AUDIO, ActiveDrawer.MEDIA) && pro != null,
+                visible = !cleanScreen.cleanFeedEnabled && activeDrawer in setOf(ActiveDrawer.LUT, ActiveDrawer.BLUR, ActiveDrawer.FACE, ActiveDrawer.HDR, ActiveDrawer.AUDIO, ActiveDrawer.MEDIA) && pro != null,
                 enter = fadeIn(androidx.compose.animation.core.tween(110)),
                 exit = fadeOut(androidx.compose.animation.core.tween(90)),
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -595,6 +605,8 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     when (activeDrawer) {
                         ActiveDrawer.LUT -> BmLutPanel(pro) { activeDrawer = ActiveDrawer.NONE }
                         ActiveDrawer.BLUR -> BmBlurPanel(s, pro) { activeDrawer = ActiveDrawer.NONE }
+                        ActiveDrawer.FACE -> BmFacePanel(pro) { activeDrawer = ActiveDrawer.NONE }
+                        ActiveDrawer.HDR -> BmHdrPanel(s, pro) { activeDrawer = ActiveDrawer.NONE }
                         ActiveDrawer.AUDIO -> BmAudioPanel(pro) { activeDrawer = ActiveDrawer.NONE }
                         ActiveDrawer.MEDIA -> MediaBrowserSheet(pro) { activeDrawer = ActiveDrawer.NONE }
                         else -> Unit
@@ -603,35 +615,42 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
             }
         }
 
-        // 3. EXACT 5-ITEM MONITORING TOOL STRIP: Zebra | Peaking | Histogram | LUT | Grid
+        // 3. UNIFIED 1-TAP PRO TOOL DOCK (scrollable so every tool is instantly reachable on any screen)
         AnimatedVisibility(
             visible = !cleanScreen.cleanFeedEnabled,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
+            val ftOn = pro?.faceTrackingConfig?.collectAsState()?.value?.enabled == true
+            val hdrOn = pro?.photoHdrMode?.collectAsState()?.value?.let { it != PhotoHdrMode.OFF } == true
+            val enhanceOn = pro?.enhancePreset?.collectAsState()?.value?.let { it != EnhancePreset.OFF } == true ||
+                pro?.activeLutName?.collectAsState()?.value != null
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color.Black)
-                    .padding(horizontal = 8.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                    .background(Color(0xFF0A0B0D))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ToolToggleText("Zebra", monitorConfig.zebraEnabled) {
+                ToolDockChip("Blur", activeDrawer == ActiveDrawer.BLUR) { toggleDrawer(ActiveDrawer.BLUR) }
+                ToolDockChip("Color", activeDrawer == ActiveDrawer.LUT || enhanceOn) { toggleDrawer(ActiveDrawer.LUT) }
+                ToolDockChip("Face", activeDrawer == ActiveDrawer.FACE || ftOn) { toggleDrawer(ActiveDrawer.FACE) }
+                ToolDockChip("HDR", activeDrawer == ActiveDrawer.HDR || hdrOn) { toggleDrawer(ActiveDrawer.HDR) }
+                ToolDockChip("Zebra", monitorConfig.zebraEnabled) {
                     updateMonitoring(monitorConfig.copy(zebraEnabled = !monitorConfig.zebraEnabled))
                 }
-                ToolToggleText("Peaking", monitorConfig.focusPeakingEnabled) {
+                ToolDockChip("Peaking", monitorConfig.focusPeakingEnabled) {
                     updateMonitoring(monitorConfig.copy(focusPeakingEnabled = !monitorConfig.focusPeakingEnabled))
                 }
-                ToolToggleText("Histogram", monitorConfig.histogramEnabled) {
+                ToolDockChip("Hist", monitorConfig.histogramEnabled) {
                     updateMonitoring(monitorConfig.copy(histogramEnabled = !monitorConfig.histogramEnabled))
                 }
-                ToolToggleText("LUT", activeDrawer == ActiveDrawer.LUT) {
-                    toggleDrawer(ActiveDrawer.LUT)
-                }
-                ToolToggleText("Grid", guide != CompositionGuide.NONE) {
+                ToolDockChip("Grid", guide != CompositionGuide.NONE) {
                     guide = if (guide == CompositionGuide.NONE) CompositionGuide.RULE_OF_THIRDS else CompositionGuide.NONE
                 }
+                ToolDockChip("Audio", activeDrawer == ActiveDrawer.AUDIO) { toggleDrawer(ActiveDrawer.AUDIO) }
             }
         }
 
@@ -642,12 +661,12 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
                     msg,
                     color = Tokens.Muted,
                     fontSize = 11.sp,
-                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 2.dp),
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 2.dp),
                 )
             }
         }
 
-        // 4. MODE SWITCHER: Photo | Video (exact reference layout, active = cyan-blue)
+        // 4. REFINED MODE SWITCHER: pill container Photo | Video
         AnimatedVisibility(
             visible = !cleanScreen.cleanFeedEnabled,
             enter = fadeIn(),
@@ -655,23 +674,35 @@ fun CameraScreen(vm: CameraViewModel = viewModel(factory = CameraViewModel.Facto
         ) {
             Column(Modifier.fillMaxWidth().background(Color.Black)) {
                 Row(
-                    Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp, bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 8.dp, bottom = 6.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF141619))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Mode.entries.forEach { m ->
+                        val active = m == s.mode
                         val label = if (m == Mode.PHOTO) "Photo" else "Video"
-                        Text(
-                            label,
-                            color = if (m == s.mode) Tokens.Accent else Tokens.Muted,
-                            fontSize = 15.sp,
-                            fontWeight = if (m == s.mode) FontWeight.SemiBold else FontWeight.Medium,
-                            modifier = Modifier
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(if (active) Color(0xFF262A30) else Color.Transparent)
                                 .clickable(enabled = !s.busy) {
                                     activeDrawer = ActiveDrawer.NONE
                                     camera.setMode(m)
                                 }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                color = if (active) Tokens.Accent else Tokens.Muted,
+                                fontSize = 14.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
                     }
                 }
 
@@ -817,6 +848,68 @@ private fun ToolToggleText(
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 4.dp),
     )
+}
+
+@Composable
+private fun QuickPill(
+    label: String,
+    active: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        color = when {
+            !enabled -> Tokens.Muted.copy(alpha = 0.45f)
+            active -> Tokens.Accent
+            else -> Color.White.copy(alpha = 0.88f)
+        },
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (active) Color(0xCC122230) else Tokens.PillBg)
+            .border(
+                width = 0.6.dp,
+                color = if (active) Tokens.Accent.copy(alpha = 0.65f) else Tokens.BorderSubtle,
+                shape = RoundedCornerShape(7.dp),
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+    )
+}
+
+@Composable
+private fun ToolDockChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) Color(0xFF14212D) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (active) Tokens.Accent else Color(0xFFD0D4DA),
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+        Spacer(Modifier.height(2.dp))
+        Box(
+            Modifier
+                .width(if (active) 14.dp else 0.dp)
+                .height(2.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(if (active) Tokens.Accent else Color.Transparent)
+        )
+    }
 }
 
 @Composable

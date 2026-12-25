@@ -133,8 +133,7 @@ class AndroidHdrEngine(
                     arr
                 }
                 val fused = HdrImageProcessor.fuseExposures(frameArrays)
-                val range = HdrImageProcessor.analyzeScene(fused)
-                HdrImageProcessor.applyToneMap(fused, HdrImageProcessor.autoParams(range))
+                HdrImageProcessor.finishAfterFusion(fused)
 
                 val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 outBmp.setPixels(fused, 0, w, 0, 0, w, h)
@@ -263,7 +262,7 @@ class AndroidHdrEngine(
                     pixels = fused,
                     width = w,
                     height = h,
-                    request = request.copy(applySingleFrameHdr = true, outputPrefix = "HDR3"),
+                    request = request.copy(applySingleFrameHdr = false, isPreFusedHdr = true, outputPrefix = "HDR3"),
                     onDone = onDone,
                 )
             }.onFailure { e ->

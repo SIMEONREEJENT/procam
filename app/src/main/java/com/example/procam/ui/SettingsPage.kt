@@ -697,6 +697,18 @@ fun SettingsPage(
                     onValueChange = { controller.setEnhanceConfig(enhanceCfg.copy(clarity = it)) },
                     colors = SliderDefaults.colors(thumbColor = Tokens.Accent, activeTrackColor = Tokens.Accent),
                 )
+                Text("Contrast ${(enhanceCfg.contrast * 100).roundToInt()}%", color = Tokens.Muted, fontSize = 11.sp)
+                Slider(
+                    value = enhanceCfg.contrast,
+                    onValueChange = { controller.setEnhanceConfig(enhanceCfg.copy(contrast = it)) },
+                    colors = SliderDefaults.colors(thumbColor = Tokens.Accent, activeTrackColor = Tokens.Accent),
+                )
+                Text("Vibrance ${(enhanceCfg.vibrance * 100).roundToInt()}%", color = Tokens.Muted, fontSize = 11.sp)
+                Slider(
+                    value = enhanceCfg.vibrance,
+                    onValueChange = { controller.setEnhanceConfig(enhanceCfg.copy(vibrance = it)) },
+                    colors = SliderDefaults.colors(thumbColor = Tokens.Accent, activeTrackColor = Tokens.Accent),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceText(if (enhanceCfg.microToneBalance) "Tone Balance On" else "Tone Balance Off", enhanceCfg.microToneBalance) {
                         controller.setEnhanceConfig(enhanceCfg.copy(microToneBalance = !enhanceCfg.microToneBalance))

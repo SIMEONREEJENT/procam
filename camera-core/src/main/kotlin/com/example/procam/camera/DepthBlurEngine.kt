@@ -24,7 +24,7 @@ data class DepthBlurConfig(
     val edgeSoftness: Float = 0.28f,
     val highlightBoost: Float = 0.35f,
     val bakeIntoVideo: Boolean = true,
-    val preferDeviceBokeh: Boolean = true,
+    val preferDeviceBokeh: Boolean = false,
     val useMlSegmentation: Boolean = true,
 ) {
     val isActive: Boolean get() = mode != BlurMode.OFF && strength > 0.01f
@@ -122,9 +122,23 @@ object DepthBlurMath {
         subjectMask: FloatArray? = null,
         maskWidth: Int = 0,
         maskHeight: Int = 0,
+        faces: List<DetectedFace> = emptyList(),
     ) {
-        val cfg = config.sanitized()
-        if (!cfg.isActive || width < 4 || height < 4 || argb.size < width * height) return
+        val rawCfg = config.sanitized()
+        if (!rawCfg.isActive || width < 4 || height < 4 || argb.size < width * height) return
+
+        // When no ML mask is available, hug the largest detected face & shoulders automatically.
+        val useMask = subjectMask != null && maskWidth > 1 && maskHeight > 1 && subjectMask.size >= maskWidth * maskHeight
+        val bestFace = if (!useMask && rawCfg.mode == BlurMode.PORTRAIT) EyeAfTargetSelector.pickBestFace(faces) else null
+        val cfg = if (bestFace != null) {
+            rawCfg.copy(
+                focalX = bestFace.bounds.centerX,
+                focalY = (bestFace.bounds.centerY + bestFace.bounds.height * 0.18f).coerceIn(0.05f, 0.95f),
+                focusRadius = max(bestFace.bounds.width, bestFace.bounds.height).coerceIn(0.16f, 0.42f),
+            ).sanitized()
+        } else {
+            rawCfg
+        }
 
         val hw = (width / 2).coerceAtLeast(2)
         val hh = (height / 2).coerceAtLeast(2)
@@ -184,8 +198,6 @@ object DepthBlurMath {
             boxBlurHorizontal(bBuf, tmpB, hw, hh, radiusX)
             boxBlurVertical(tmpB, bBuf, hw, hh, radiusY)
         }
-
-        val useMask = subjectMask != null && maskWidth > 1 && maskHeight > 1 && subjectMask.size >= maskWidth * maskHeight
 
         // 3. Measure focal-zone reference luma for lightweight edge-aware fallback protection.
         val focalPx = (cfg.focalX * (width - 1)).toInt().coerceIn(0, width - 1)

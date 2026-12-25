@@ -32,7 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 enum class ActiveDrawer {
-    NONE, LENS, FPS, SHUTTER, ISO, WB, LUT, BLUR, AUDIO, MEDIA
+    NONE, LENS, FPS, SHUTTER, ISO, WB, LUT, BLUR, FACE, HDR, AUDIO, MEDIA
 }
 
 private val SubPanelBg = Color(0xFF0A0B0D)
@@ -553,15 +553,17 @@ fun BmWbPanel(controller: CameraXController, onClose: () -> Unit) {
     }
 }
 
-/** Dedicated uniform Color & .cube LUT sub-menu opened when tapping "LUT". */
+/** Unified Color, Image Enhancer (Contrast/Vibrance/Denoise/Sharpen), and .cube 3D LUT panel. */
 @Composable
 fun BmLutPanel(controller: CameraXController, onClose: () -> Unit) {
     val lensCaps by controller.currentLensCapabilities.collectAsState()
     val activeProfile by controller.activeColorProfile.collectAsState()
+    val activeLutName by controller.activeLutName.collectAsState()
+    val bakeIntoVideo by controller.activeLutBake.collectAsState()
+    val enhancePreset by controller.enhancePreset.collectAsState()
+    val enhanceCfg by controller.enhanceConfig.collectAsState()
     val profiles = remember(lensCaps) { lensCaps?.let(ColorEngineRules::supportedProfiles) ?: listOf(ColorProfile.SDR_STANDARD) }
     var savedLuts by remember { mutableStateOf(controller.lutLibrary.listSavedFiles()) }
-    var activeLutName by remember { mutableStateOf<String?>(null) }
-    var bakeIntoVideo by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -569,7 +571,6 @@ fun BmLutPanel(controller: CameraXController, onClose: () -> Unit) {
             when (val res = controller.lutLibrary.importFromUri(uri)) {
                 is LutParseResult.Success -> {
                     savedLuts = controller.lutLibrary.listSavedFiles()
-                    activeLutName = res.lut.title
                     controller.setLut(res.lut.copy(bakeIntoRecording = bakeIntoVideo))
                     statusMsg = "Imported ${res.lut.title} (${res.lut.size}³)"
                 }
@@ -578,25 +579,80 @@ fun BmLutPanel(controller: CameraXController, onClose: () -> Unit) {
         }
     }
 
-    BmSubMenu("Color & LUT", onClose) {
+    BmSubMenu("Color & Enhance", onClose) {
+        // 1. After-capture color & detail presets (Natural / Vivid / Low Light)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            profiles.forEach { p ->
-                ProChip(p.label, activeProfile == p) { controller.setColorProfile(p) }
+            EnhancePreset.entries.forEach { preset ->
+                ProChip(preset.label, enhancePreset == preset) {
+                    controller.setEnhancePreset(preset)
+                }
             }
         }
+        if (enhanceCfg.isActive) {
+            BmSliderRow(
+                label = "Contrast",
+                value = enhanceCfg.contrast,
+                range = 0f..1f,
+                highlighted = enhanceCfg.contrast > 0.01f,
+                onChange = { controller.setEnhanceConfig(enhanceCfg.copy(contrast = it)) },
+            )
+            BmSliderRow(
+                label = "Vibrance",
+                value = enhanceCfg.vibrance,
+                range = 0f..1f,
+                highlighted = enhanceCfg.vibrance > 0.01f,
+                onChange = { controller.setEnhanceConfig(enhanceCfg.copy(vibrance = it)) },
+            )
+            BmSliderRow(
+                label = "Denoise",
+                value = enhanceCfg.denoise,
+                range = 0f..1f,
+                highlighted = enhanceCfg.denoise > 0.01f,
+                onChange = { controller.setEnhanceConfig(enhanceCfg.copy(denoise = it)) },
+            )
+            BmSliderRow(
+                label = "Sharpen",
+                value = enhanceCfg.sharpen,
+                range = 0f..1f,
+                highlighted = enhanceCfg.sharpen > 0.01f,
+                onChange = { controller.setEnhanceConfig(enhanceCfg.copy(sharpen = it)) },
+            )
+        }
+
+        HorizontalDivider(thickness = 0.5.dp, color = SubDivider)
+
+        // 2. Camera color profile
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            profiles.forEach { p ->
+                val short = when (p) {
+                    ColorProfile.SDR_STANDARD -> "Standard"
+                    ColorProfile.HDR_HLG10 -> "HLG10"
+                    ColorProfile.FLAT_TONE_CURVE -> "Flat (LUT)"
+                }
+                ProChip(short, activeProfile == p) { controller.setColorProfile(p) }
+            }
+        }
+        if (activeProfile == ColorProfile.FLAT_TONE_CURVE && activeLutName == null) {
+            Text(
+                "Flat curve lifts blacks for color grading — switch to Standard for punchy direct colors.",
+                color = Tokens.Warn,
+                fontSize = 11.sp,
+            )
+        }
+
+        // 3. 3D .cube LUT controls
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ProChip("Import .cube", false) { importLauncher.launch(arrayOf("*/*")) }
-            ProChip("Off", activeLutName == null) {
-                activeLutName = null
+            ProChip("LUT Off", activeLutName == null) {
                 controller.setLut(null)
             }
-            ProChip(if (bakeIntoVideo) "Bake On" else "Preview Only", bakeIntoVideo) {
-                bakeIntoVideo = !bakeIntoVideo
-                activeLutName?.let { name ->
-                    val file = savedLuts.firstOrNull { it.contains(SlateInfo.sanitize(name), ignoreCase = true) }
+            if (activeLutName != null) {
+                ProChip(if (bakeIntoVideo) "Bake On" else "Preview Only", bakeIntoVideo) {
+                    val nextBake = !bakeIntoVideo
+                    val file = savedLuts.firstOrNull { it.contains(SlateInfo.sanitize(activeLutName!!), ignoreCase = true) }
                     file?.let {
                         val loaded = controller.lutLibrary.loadSaved(it)
-                        if (loaded is LutParseResult.Success) controller.setLut(loaded.lut.copy(bakeIntoRecording = bakeIntoVideo))
+                        if (loaded is LutParseResult.Success) controller.setLut(loaded.lut.copy(bakeIntoRecording = nextBake))
                     }
                 }
             }
@@ -608,7 +664,6 @@ fun BmLutPanel(controller: CameraXController, onClose: () -> Unit) {
                     ProChip(label, activeLutName == label) {
                         val res = controller.lutLibrary.loadSaved(fileName)
                         if (res is LutParseResult.Success) {
-                            activeLutName = label
                             controller.setLut(res.lut.copy(bakeIntoRecording = bakeIntoVideo))
                             statusMsg = "Loaded ${res.lut.title}"
                         } else if (res is LutParseResult.Error) {
@@ -799,5 +854,100 @@ fun BmBlurPanel(
                 "GPU live preview + single-pass CPU elliptical portrait bokeh on capture."
         }
         Text(engineNote, color = Tokens.Muted, fontSize = 11.sp)
+    }
+}
+
+/** Dedicated 1-tap Face & Eye AF tracking drawer. */
+@Composable
+fun BmFacePanel(controller: CameraXController, onClose: () -> Unit) {
+    val ftCfg by controller.faceTrackingConfig.collectAsState()
+    val faces by controller.detectedFaces.collectAsState()
+    val lensCaps by controller.currentLensCapabilities.collectAsState()
+    val hasFullFace = lensCaps?.faceDetectModes?.contains(FaceDetectMode.FULL) == true
+    val hasAnyFace = (lensCaps?.maxFaceCount ?: 0) > 0 &&
+        (lensCaps?.faceDetectModes?.any { it != FaceDetectMode.OFF } == true)
+
+    BmSubMenu("Face & Eye Tracking", onClose) {
+        if (!hasAnyFace) {
+            Text("Hardware face detection unavailable on this lens.", color = Tokens.Muted, fontSize = 11.sp)
+        } else {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ProChip(if (ftCfg.enabled) "Tracking On" else "Tracking Off", ftCfg.enabled) {
+                    val nextOn = !ftCfg.enabled
+                    controller.setFaceTrackingConfig(
+                        ftCfg.copy(
+                            enabled = nextOn,
+                            eyeAfEnabled = if (nextOn) true else ftCfg.eyeAfEnabled,
+                        )
+                    )
+                }
+                ProChip("Eye AF", ftCfg.eyeAfEnabled, enabled = ftCfg.enabled) {
+                    controller.setFaceTrackingConfig(ftCfg.copy(eyeAfEnabled = !ftCfg.eyeAfEnabled))
+                }
+                ProChip("Blur Lock", ftCfg.linkBlurToFace, enabled = ftCfg.enabled) {
+                    controller.setFaceTrackingConfig(ftCfg.copy(linkBlurToFace = !ftCfg.linkBlurToFace))
+                }
+            }
+            val modeText = if (hasFullFace) "FULL (eye landmarks)" else "SIMPLE (eye-line fallback)"
+            val status = if (ftCfg.enabled) "${faces.size} face(s) detected · $modeText" else "Tap Tracking On to lock onto faces & eyes."
+            Text(status, color = if (faces.isNotEmpty()) Tokens.Accent else Tokens.Muted, fontSize = 11.sp)
+        }
+    }
+}
+
+/** Dedicated 1-tap HDR / RAW / Multi-frame stack drawer. */
+@Composable
+fun BmHdrPanel(uiState: CameraUiState, controller: CameraXController, onClose: () -> Unit) {
+    val hdrMode by controller.photoHdrMode.collectAsState()
+    val pCfg by controller.activePhotoConfig.collectAsState()
+    val stackEnabled by controller.multiFrameStackEnabled.collectAsState()
+    val lensCaps by controller.currentLensCapabilities.collectAsState()
+    val hdrModes = remember(lensCaps) { PhotoHdrMode.supportedModes(lensCaps) }
+    val formats = remember(lensCaps) {
+        buildList {
+            add(PhotoFormat.JPEG)
+            if (lensCaps?.raw?.supported == true) add(PhotoFormat.RAW_DNG)
+            if (lensCaps?.raw?.supportsRawPlusJpeg == true) add(PhotoFormat.RAW_PLUS_JPEG)
+        }
+    }
+
+    BmSubMenu("HDR & Capture Quality", onClose) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            hdrModes.forEach { mode ->
+                ProChip(
+                    label = if (mode == PhotoHdrMode.OFF) "HDR Off" else mode.label,
+                    selected = hdrMode == mode,
+                    enabled = !uiState.busy && pCfg.format == PhotoFormat.JPEG,
+                ) {
+                    controller.setPhotoHdrMode(mode)
+                }
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (pCfg.format == PhotoFormat.JPEG) {
+                ProChip(
+                    label = if (stackEnabled) "Stack 3x On" else "Stack 3x",
+                    selected = stackEnabled,
+                    enabled = !uiState.busy,
+                ) {
+                    controller.setMultiFrameStackEnabled(!stackEnabled)
+                }
+            }
+            formats.forEach { fmt ->
+                ProChip(fmt.label, pCfg.format == fmt, enabled = !uiState.busy) {
+                    controller.updatePhotoConfig(pCfg.copy(format = fmt))
+                }
+            }
+        }
+        val note = when {
+            pCfg.format != PhotoFormat.JPEG -> "Unprocessed linear sensor DNG via CameraX 1.5."
+            hdrMode == PhotoHdrMode.ULTRA_HDR -> "Hardware Ultra HDR gainmap (richest highlights & natural color)."
+            hdrMode == PhotoHdrMode.EXTENSION_HDR -> "Vendor multi-frame HDR extension."
+            hdrMode == PhotoHdrMode.BRACKET_3 -> "3-frame EV bracket fusion with anchored blacks & S-curve contrast."
+            hdrMode == PhotoHdrMode.SINGLE_FRAME -> "Single-frame anchored HDR tone map + contrast/vibrance preservation."
+            stackEnabled -> "3-frame handheld burst stack for cleaner shadows & less noise."
+            else -> "MAXIMIZE_QUALITY capture pipeline active."
+        }
+        Text(note, color = Tokens.Muted, fontSize = 11.sp)
     }
 }

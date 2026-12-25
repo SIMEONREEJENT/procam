@@ -133,27 +133,34 @@ fun LevelIndicatorOverlay(
 @Composable
 fun FaceTrackingOverlay(
     facesFlow: StateFlow<List<DetectedFace>>,
+    sensorAspectFlow: StateFlow<Float>,
     enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     if (!enabled) return
     val faces by facesFlow.collectAsState()
     if (faces.isEmpty()) return
+    val sensorAspect by sensorAspectFlow.collectAsState()
 
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val stroke = 1.6.dp.toPx()
-        val eyeRadius = 5.dp.toPx()
-        val eyeCross = 8.dp.toPx()
-        val faceColor = Tokens.Accent.copy(alpha = 0.85f)
-        val eyeColor = Color.White.copy(alpha = 0.92f)
+        if (w <= 1f || h <= 1f) return@Canvas
+        val viewAspect = w / h
+        val stroke = 1.8.dp.toPx()
+        val eyeRadius = 5.5.dp.toPx()
+        val eyeCross = 9.dp.toPx()
+        val faceColor = Tokens.Accent.copy(alpha = 0.88f)
+        val eyeColor = Color.White.copy(alpha = 0.95f)
+        val bestEye = EyeAfTargetSelector.pickTarget(faces)
 
         faces.forEach { face ->
-            val l = face.bounds.left * w
-            val t = face.bounds.top * h
-            val r = face.bounds.right * w
-            val b = face.bounds.bottom * h
+            val proj = FaceCoordinateMapper.projectRectToFillCenter(face.bounds, sensorAspect, viewAspect)
+            val l = (proj.left * w).coerceIn(0f, w)
+            val t = (proj.top * h).coerceIn(0f, h)
+            val r = (proj.right * w).coerceIn(0f, w)
+            val b = (proj.bottom * h).coerceIn(0f, h)
+            if (r - l < 8f || b - t < 8f) return@forEach
             val corner = (minOf(r - l, b - t) * 0.22f).coerceIn(10.dp.toPx(), 26.dp.toPx())
 
             // Crisp corner brackets (Blackmagic-style minimal frame)
@@ -168,11 +175,16 @@ fun FaceTrackingOverlay(
 
             // Eye target reticles when hardware FULL face detect provides landmarks.
             listOfNotNull(face.leftEye, face.rightEye).forEach { eye ->
-                val ex = eye.x * w
-                val ey = eye.y * h
-                drawCircle(faceColor, eyeRadius, Offset(ex, ey), style = Stroke(1.4.dp.toPx()))
-                drawLine(eyeColor, Offset(ex - eyeCross, ey), Offset(ex + eyeCross, ey), 1.dp.toPx())
-                drawLine(eyeColor, Offset(ex, ey - eyeCross), Offset(ex, ey + eyeCross), 1.dp.toPx())
+                val ep = FaceCoordinateMapper.projectToFillCenter(eye, sensorAspect, viewAspect)
+                val ex = ep.x * w
+                val ey = ep.y * h
+                if (ex in 0f..w && ey in 0f..h) {
+                    val isPrimary = bestEye != null && eye == bestEye
+                    val ringColor = if (isPrimary) Tokens.Accent else Color.White.copy(alpha = 0.72f)
+                    drawCircle(ringColor, if (isPrimary) eyeRadius else eyeRadius * 0.8f, Offset(ex, ey), style = Stroke(1.6.dp.toPx()))
+                    drawLine(eyeColor, Offset(ex - eyeCross, ey), Offset(ex + eyeCross, ey), 1.dp.toPx())
+                    drawLine(eyeColor, Offset(ex, ey - eyeCross), Offset(ex, ey + eyeCross), 1.dp.toPx())
+                }
             }
         }
     }
