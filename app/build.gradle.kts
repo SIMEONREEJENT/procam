@@ -10,8 +10,8 @@ android {
         applicationId = "com.example.procam"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("procamVersionCode") as? String)?.toIntOrNull() ?: 9
-        versionName = (project.findProperty("procamVersionName") as? String) ?: "0.8.1"
+        versionCode = (project.findProperty("procamVersionCode") as? String)?.toIntOrNull() ?: 10
+        versionName = (project.findProperty("procamVersionName") as? String) ?: "0.8.2"
     }
     signingConfigs {
         val ksPath = System.getenv("PROCAM_RELEASE_KEYSTORE")
