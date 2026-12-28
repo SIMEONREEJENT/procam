@@ -13,6 +13,11 @@ class MediaStoreBrowser(private val context: Context) {
         return items.sortedByDescending { it.dateTakenMs ?: 0L }.take(limit)
     }
 
+    fun delete(uriString: String): Boolean = runCatching {
+        val uri = android.net.Uri.parse(uriString)
+        context.contentResolver.delete(uri, null, null) > 0
+    }.getOrDefault(false)
+
     private fun queryImages(limit: Int): List<MediaItemMetadata> {
         val result = mutableListOf<MediaItemMetadata>()
         val projection = arrayOf(

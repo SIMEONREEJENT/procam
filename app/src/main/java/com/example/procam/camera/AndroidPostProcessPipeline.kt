@@ -19,10 +19,12 @@ data class PostProcessRequest(
     val enhanceConfig: ImageEnhanceConfig = ImageEnhanceConfig(),
     val blurConfig: DepthBlurConfig = DepthBlurConfig(),
     val detectedFaces: List<DetectedFace> = emptyList(),
+    val cropSquare: Boolean = false,
+    val slate: SlateInfo? = null,
     val outputPrefix: String = "PRO",
 ) {
     val hasAnyStage: Boolean
-        get() = applySingleFrameHdr || isPreFusedHdr || enhanceConfig.isActive ||
+        get() = applySingleFrameHdr || isPreFusedHdr || enhanceConfig.isActive || cropSquare ||
             (blurConfig.mode == BlurMode.PORTRAIT && blurConfig.isActive)
 }
 
@@ -181,12 +183,23 @@ class AndroidPostProcessPipeline(
                 else -> "Portrait (${request.blurConfig.fStopLabel()})"
             }
         }
-        val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        outBmp.setPixels(pixels, 0, w, 0, 0, w, h)
-        val savedUri = saveJpegToMediaStore(outBmp, request.outputPrefix)
+        val rawBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        rawBmp.setPixels(pixels, 0, w, 0, 0, w, h)
+        val outBmp = if (request.cropSquare && w != h) {
+            val side = minOf(w, h)
+            val x0 = (w - side) / 2
+            val y0 = (h - side) / 2
+            stages += "1:1"
+            Bitmap.createBitmap(rawBmp, x0, y0, side, side).also {
+                if (it !== rawBmp) rawBmp.recycle()
+            }
+        } else {
+            rawBmp
+        }
+        val savedUri = saveJpegToMediaStore(outBmp, request.outputPrefix, request.slate)
         outBmp.recycle()
         val summary = stages.joinToString("+").ifEmpty { "Processed" }
-        log.log("PIPE", "Single-pass saved ($w×$h, stages=$summary)")
+        log.log("PIPE", "Single-pass saved (${if (request.cropSquare) minOf(w, h) else w}×${if (request.cropSquare) minOf(w, h) else h}, stages=$summary)")
         return savedUri to "$summary photo saved"
     }
 
@@ -216,8 +229,8 @@ class AndroidPostProcessPipeline(
         return rotated
     }
 
-    private fun saveJpegToMediaStore(bitmap: Bitmap, prefix: String): String {
-        val values = mediaValues(prefix, "image/jpeg", "Pictures")
+    private fun saveJpegToMediaStore(bitmap: Bitmap, prefix: String, slate: SlateInfo?): String {
+        val values = mediaValues(prefix, "image/jpeg", "Pictures", slate = slate)
         val uri = checkNotNull(context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)) {
             "MediaStore insert failed"
         }

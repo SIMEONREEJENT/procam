@@ -10,6 +10,7 @@ class PhotoCapture(private val context: Context) {
     fun take(
         capture: ImageCapture,
         mirrorHorizontal: Boolean = false,
+        slate: SlateInfo? = null,
         onResult: (uri: String?, error: String?) -> Unit,
     ) {
         val metadata = ImageCapture.Metadata().apply {
@@ -18,7 +19,7 @@ class PhotoCapture(private val context: Context) {
         val options = ImageCapture.OutputFileOptions.Builder(
             context.contentResolver,
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            mediaValues("IMG", "image/jpeg", "Pictures"),
+            mediaValues("IMG", "image/jpeg", "Pictures", slate = slate),
         ).setMetadata(metadata).build()
         try {
             capture.takePicture(options, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
@@ -45,11 +46,12 @@ class PhotoCapture(private val context: Context) {
         capture: ImageCapture,
         rawPlusJpeg: Boolean,
         mirrorHorizontal: Boolean = false,
+        slate: SlateInfo? = null,
         onAdditionalSaved: ((String) -> Unit)? = null,
         onResult: (uri: String?, error: String?) -> Unit,
     ) {
         val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.US).format(java.util.Date())
-        val baseName = "RAW_$stamp"
+        val baseName = slate?.baseFilename("RAW", stamp) ?: "RAW_$stamp"
         val metadata = ImageCapture.Metadata().apply {
             isReversedHorizontal = mirrorHorizontal
         }

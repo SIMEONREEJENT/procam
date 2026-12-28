@@ -6,20 +6,28 @@ import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -32,7 +40,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 enum class ActiveDrawer {
-    NONE, LENS, FPS, SHUTTER, ISO, WB, LUT, BLUR, FACE, HDR, AUDIO, MEDIA
+    NONE, LENS, FPS, SHUTTER, ISO, WB, LUT, BLUR, FACE, HDR, TOOLS, SCOPES, AUDIO, MEDIA
 }
 
 private val SubPanelBg = Color(0xFF0A0B0D)
@@ -334,32 +342,24 @@ fun BmFpsPanel(
     }
 }
 
-/** Dedicated uniform Photo Ratio / Timer / Burst sub-menu opened when tapping "Ratio". */
+/** Dedicated uniform Photo Ratio / Timer / Burst / Intervalometer sub-menu opened when tapping "Ratio". */
 @Composable
-fun BmPhotoPanel(uiState: CameraUiState, controller: CameraXController, onClose: () -> Unit) {
+fun BmPhotoPanel(
+    uiState: CameraUiState,
+    controller: CameraXController,
+    intervalRunning: Boolean,
+    intervalSeconds: Int,
+    intervalCount: Int,
+    onIntervalSeconds: (Int) -> Unit,
+    onIntervalCount: (Int) -> Unit,
+    onToggleIntervalometer: () -> Unit,
+    onClose: () -> Unit,
+) {
     val pCfg by controller.activePhotoConfig.collectAsState()
     val hdrMode by controller.photoHdrMode.collectAsState()
     val stackEnabled by controller.multiFrameStackEnabled.collectAsState()
-    val lensCaps by controller.currentLensCapabilities.collectAsState()
-    val hdrModes = remember(lensCaps) { PhotoHdrMode.supportedModes(lensCaps) }
-    val formats = remember(lensCaps) {
-        buildList {
-            add(PhotoFormat.JPEG)
-            if (lensCaps?.raw?.supported == true) add(PhotoFormat.RAW_DNG)
-            if (lensCaps?.raw?.supportsRawPlusJpeg == true) add(PhotoFormat.RAW_PLUS_JPEG)
-        }
-    }
 
-    BmSubMenu("Photo Format", onClose) {
-        if (formats.size > 1) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                formats.forEach { fmt ->
-                    ProChip(fmt.label, pCfg.format == fmt, enabled = !uiState.busy) {
-                        controller.updatePhotoConfig(pCfg.copy(format = fmt))
-                    }
-                }
-            }
-        }
+    BmSubMenu("Photo Format & Timing", onClose) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PhotoAspectRatio.entries.forEach { ar ->
                 ProChip(ar.label, pCfg.aspectRatio == ar, !uiState.busy) {
@@ -368,38 +368,42 @@ fun BmPhotoPanel(uiState: CameraUiState, controller: CameraXController, onClose:
             }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (pCfg.format == PhotoFormat.JPEG) {
-                ProChip(
-                    label = if (stackEnabled) "Stack 3x On" else "Stack 3x",
-                    selected = stackEnabled,
-                    enabled = !uiState.busy,
-                ) {
-                    controller.setMultiFrameStackEnabled(!stackEnabled)
-                }
-            }
-            hdrModes.forEach { mode ->
-                ProChip(
-                    label = if (mode == PhotoHdrMode.OFF) "HDR Off" else mode.label,
-                    selected = hdrMode == mode,
-                    enabled = !uiState.busy && pCfg.format == PhotoFormat.JPEG,
-                ) {
-                    controller.setPhotoHdrMode(mode)
-                }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PhotoTimer.entries.forEach { t ->
                 ProChip(if (t == PhotoTimer.OFF) "Timer Off" else t.label, pCfg.timer == t, !uiState.busy) {
                     controller.updatePhotoConfig(pCfg.copy(timer = t))
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(1, 3, 5, 10).forEach { count ->
-                ProChip("${count}x", pCfg.burst.count == count, !uiState.busy) {
+                ProChip("Burst ${count}x", pCfg.burst.count == count, !uiState.busy) {
                     controller.updatePhotoConfig(pCfg.copy(burst = pCfg.burst.copy(count = count)))
                 }
             }
+        }
+        if (stackEnabled || hdrMode == PhotoHdrMode.BRACKET_3) {
+            Text(
+                "Selecting Burst > 1x disables 3-Frame Stack / EV Bracket so captures never collide.",
+                color = Tokens.Muted,
+                fontSize = 11.sp,
+            )
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = SubDivider)
+        Text("INTERVALOMETER", color = Tokens.Muted, fontSize = 10.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(2, 5, 10, 30).forEach { sec ->
+                ProChip("${sec}s", intervalSeconds == sec, !intervalRunning) { onIntervalSeconds(sec) }
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(5, 10, 30, 60).forEach { cnt ->
+                ProChip("$cnt shots", intervalCount == cnt, !intervalRunning) { onIntervalCount(cnt) }
+            }
+            ProChip(
+                label = if (intervalRunning) "Stop" else "Start",
+                selected = intervalRunning,
+                accent = if (intervalRunning) Tokens.Record else Tokens.Accent,
+            ) { onToggleIntervalometer() }
         }
     }
 }
@@ -558,20 +562,22 @@ fun BmWbPanel(controller: CameraXController, onClose: () -> Unit) {
 fun BmLutPanel(controller: CameraXController, onClose: () -> Unit) {
     val lensCaps by controller.currentLensCapabilities.collectAsState()
     val activeProfile by controller.activeColorProfile.collectAsState()
+    val activeLutFile by controller.activeLutFile.collectAsState()
     val activeLutName by controller.activeLutName.collectAsState()
     val bakeIntoVideo by controller.activeLutBake.collectAsState()
     val enhancePreset by controller.enhancePreset.collectAsState()
     val enhanceCfg by controller.enhanceConfig.collectAsState()
     val profiles = remember(lensCaps) { lensCaps?.let(ColorEngineRules::supportedProfiles) ?: listOf(ColorProfile.SDR_STANDARD) }
-    var savedLuts by remember { mutableStateOf(controller.lutLibrary.listSavedFiles()) }
+    var lutEntries by remember { mutableStateOf(controller.lutLibrary.listEntries()) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            when (val res = controller.lutLibrary.importFromUri(uri)) {
+            val (res, fileName) = controller.lutLibrary.importFromUri(uri)
+            when (res) {
                 is LutParseResult.Success -> {
-                    savedLuts = controller.lutLibrary.listSavedFiles()
-                    controller.setLut(res.lut.copy(bakeIntoRecording = bakeIntoVideo))
+                    lutEntries = controller.lutLibrary.listEntries()
+                    controller.setLut(res.lut.copy(bakeIntoRecording = bakeIntoVideo), fileName)
                     statusMsg = "Imported ${res.lut.title} (${res.lut.size}³)"
                 }
                 is LutParseResult.Error -> statusMsg = res.message
@@ -580,7 +586,7 @@ fun BmLutPanel(controller: CameraXController, onClose: () -> Unit) {
     }
 
     BmSubMenu("Color & Enhance", onClose) {
-        // 1. After-capture color & detail presets (Natural / Vivid / Low Light)
+        // 1. Live GPU Contrast/Vibrance + after-capture detail presets
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             EnhancePreset.entries.forEach { preset ->
                 ProChip(preset.label, enhancePreset == preset) {
@@ -632,7 +638,7 @@ fun BmLutPanel(controller: CameraXController, onClose: () -> Unit) {
                 ProChip(short, activeProfile == p) { controller.setColorProfile(p) }
             }
         }
-        if (activeProfile == ColorProfile.FLAT_TONE_CURVE && activeLutName == null) {
+        if (activeProfile == ColorProfile.FLAT_TONE_CURVE && activeLutFile == null) {
             Text(
                 "Flat curve lifts blacks for color grading — switch to Standard for punchy direct colors.",
                 color = Tokens.Warn,
@@ -640,81 +646,94 @@ fun BmLutPanel(controller: CameraXController, onClose: () -> Unit) {
             )
         }
 
-        // 3. 3D .cube LUT controls
+        // 3. 3D .cube LUT controls (built-in starter pack + user imports)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ProChip("Import .cube", false) { importLauncher.launch(arrayOf("*/*")) }
-            ProChip("LUT Off", activeLutName == null) {
-                controller.setLut(null)
+            ProChip("LUT Off", activeLutFile == null) {
+                controller.setLut(null, null)
             }
-            if (activeLutName != null) {
+            if (activeLutFile != null) {
                 ProChip(if (bakeIntoVideo) "Bake On" else "Preview Only", bakeIntoVideo) {
                     val nextBake = !bakeIntoVideo
-                    val file = savedLuts.firstOrNull { it.contains(SlateInfo.sanitize(activeLutName!!), ignoreCase = true) }
-                    file?.let {
-                        val loaded = controller.lutLibrary.loadSaved(it)
-                        if (loaded is LutParseResult.Success) controller.setLut(loaded.lut.copy(bakeIntoRecording = nextBake))
+                    val file = activeLutFile!!
+                    val loaded = controller.lutLibrary.loadSaved(file)
+                    if (loaded is LutParseResult.Success) {
+                        controller.setLut(loaded.lut.copy(bakeIntoRecording = nextBake), file)
                     }
                 }
-            }
-        }
-        if (savedLuts.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                savedLuts.forEach { fileName ->
-                    val label = fileName.removeSuffix(".cube")
-                    ProChip(label, activeLutName == label) {
-                        val res = controller.lutLibrary.loadSaved(fileName)
-                        if (res is LutParseResult.Success) {
-                            controller.setLut(res.lut.copy(bakeIntoRecording = bakeIntoVideo))
-                            statusMsg = "Loaded ${res.lut.title}"
-                        } else if (res is LutParseResult.Error) {
-                            statusMsg = res.message
+                val activeEntry = lutEntries.firstOrNull { it.fileName == activeLutFile }
+                if (activeEntry != null && !activeEntry.isBuiltIn) {
+                    ProChip("Delete", false, accent = Tokens.Record) {
+                        if (controller.lutLibrary.deleteSaved(activeEntry.fileName)) {
+                            controller.setLut(null, null)
+                            lutEntries = controller.lutLibrary.listEntries()
+                            statusMsg = "Deleted ${activeEntry.title}"
                         }
                     }
                 }
             }
         }
-        statusMsg?.let { Text(it, color = Tokens.Muted, fontSize = 11.sp) }
+        if (lutEntries.isNotEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                lutEntries.forEach { entry ->
+                    val selected = activeLutFile == entry.fileName
+                    ProChip(entry.title, selected) {
+                        when (val res = controller.lutLibrary.loadSaved(entry.fileName)) {
+                            is LutParseResult.Success -> {
+                                controller.setLut(res.lut.copy(bakeIntoRecording = bakeIntoVideo), entry.fileName)
+                                statusMsg = "${if (entry.isBuiltIn) "Built-in" else "Custom"}: ${res.lut.title}"
+                            }
+                            is LutParseResult.Error -> statusMsg = res.message
+                        }
+                    }
+                }
+            }
+        }
+        (statusMsg ?: activeLutName?.let { "Active LUT: $it" })?.let {
+            Text(it, color = Tokens.Muted, fontSize = 11.sp)
+        }
     }
 }
 
-/** Dedicated uniform Audio sub-menu opened when tapping the dual white audio bars. */
+/** Dedicated uniform Audio sub-menu opened when tapping Audio or the dual white audio bars. */
 @Composable
 fun BmAudioPanel(controller: CameraXController, onClose: () -> Unit) {
     val routing by controller.audioEngine.routing.collectAsState()
     val headphones by controller.audioEngine.headphones.collectAsState()
-    val wind by controller.audioEngine.windNoiseReduction.collectAsState()
-    val gain by controller.audioEngine.gainConfig.collectAsState()
+    val vCfg by controller.activeVideoConfig.collectAsState()
 
     BmSubMenu("Audio", onClose) {
         AudioMeterPill(controller.audioEngine.level)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ProChip("Auto", routing.preferredDeviceId == null) { controller.audioEngine.selectInput(null) }
-            routing.availableDevices.forEach { dev ->
-                ProChip(dev.name.take(16), routing.preferredDeviceId == dev.id) {
-                    controller.audioEngine.selectInput(dev.id)
-                }
+            ProChip(
+                label = if (vCfg.audioEnabled) "Record Audio On" else "Record Audio Off",
+                selected = vCfg.audioEnabled,
+            ) {
+                controller.updateVideoConfig(vCfg.copy(audioEnabled = !vCfg.audioEnabled))
             }
-        }
-        BmSliderRow(
-            label = "${if (gain.gainDb > 0) "+" else ""}${gain.gainDb.roundToInt()} dB",
-            value = gain.gainDb,
-            range = AudioGainConfig.MIN_DB..AudioGainConfig.MAX_DB,
-            highlighted = gain.gainDb != 0f,
-            onChange = { controller.audioEngine.setGainDb(it) },
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ProChip(if (headphones.connected) "HP Connected" else "No HP", headphones.connected, enabled = false) {}
-            ProChip(if (wind.enabled) "Wind NR On" else "Wind NR Off", wind.enabled, enabled = wind.available) {
-                controller.audioEngine.setWindNoiseReduction(!wind.enabled)
-            }
         }
+        Text(
+            "Detected inputs: ${routing.availableDevices.joinToString { it.name.take(18) }.ifEmpty { "Built-in" }}",
+            color = Color(0xFFD0D3D6),
+            fontSize = 11.sp,
+        )
+        Text(
+            "Mic routing, manual gain, and wind NR are managed internally by Android/CameraX Recorder. Use the live Mute button while recording to silence audio mid-take.",
+            color = Tokens.Muted,
+            fontSize = 11.sp,
+        )
         routing.lastEvent?.let { Text(it, color = Tokens.Warn, fontSize = 11.sp) }
     }
 }
 
 /** Dedicated uniform Media Browser panel opened when tapping the thumbnail. */
 @Composable
-fun MediaBrowserSheet(controller: CameraXController, onClose: () -> Unit) {
+fun MediaBrowserSheet(
+    controller: CameraXController,
+    onOpenPreview: (items: List<MediaItemMetadata>, startIndex: Int) -> Unit,
+    onClose: () -> Unit,
+) {
     val ctx = LocalContext.current
     val items by produceState<List<MediaItemMetadata>>(emptyList()) {
         value = withContext(Dispatchers.IO) { controller.mediaBrowser.listRecent(30) }
@@ -736,14 +755,8 @@ fun MediaBrowserSheet(controller: CameraXController, onClose: () -> Unit) {
                         Modifier
                             .fillMaxWidth()
                             .clickable {
-                                runCatching {
-                                    val uri = Uri.parse(item.uri)
-                                    ctx.startActivity(
-                                        Intent(Intent.ACTION_VIEW)
-                                            .setDataAndType(uri, item.mimeType)
-                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    )
-                                }
+                                val idx = items.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0)
+                                onOpenPreview(items, idx)
                             }
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -767,6 +780,7 @@ fun MediaBrowserSheet(controller: CameraXController, onClose: () -> Unit) {
                                 maxLines = 1,
                             )
                         }
+                        Text("›", color = Tokens.Accent, fontSize = 16.sp)
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = SubDivider)
                 }
@@ -949,5 +963,307 @@ fun BmHdrPanel(uiState: CameraUiState, controller: CameraXController, onClose: (
             else -> "MAXIMIZE_QUALITY capture pipeline active."
         }
         Text(note, color = Tokens.Muted, fontSize = 11.sp)
+    }
+}
+
+/** Compact Photo-mode Tools drawer grouping Zebra / Peaking / Histogram / Grid / Level. */
+@Composable
+fun BmToolsPanel(
+    monitorConfig: MonitoringConfig,
+    onUpdateMonitoring: (MonitoringConfig) -> Unit,
+    guide: CompositionGuide,
+    onGuide: (CompositionGuide) -> Unit,
+    levelEnabled: Boolean,
+    onLevel: (Boolean) -> Unit,
+    onClose: () -> Unit,
+) {
+    BmSubMenu("Tools & Guides", onClose) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ProChip("Zebra", monitorConfig.zebraEnabled) {
+                onUpdateMonitoring(monitorConfig.copy(zebraEnabled = !monitorConfig.zebraEnabled))
+            }
+            ProChip("Peaking", monitorConfig.focusPeakingEnabled) {
+                onUpdateMonitoring(monitorConfig.copy(focusPeakingEnabled = !monitorConfig.focusPeakingEnabled))
+            }
+            ProChip("Histogram", monitorConfig.histogramEnabled) {
+                onUpdateMonitoring(monitorConfig.copy(histogramEnabled = !monitorConfig.histogramEnabled))
+            }
+            ProChip("Level", levelEnabled) { onLevel(!levelEnabled) }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompositionGuide.entries.forEach { g ->
+                ProChip(g.label, guide == g) { onGuide(g) }
+            }
+        }
+    }
+}
+
+/** Compact Video-mode Scopes drawer grouping Zebra / Peaking / Histogram / Waveform / Parade / Vectorscope / False Color / Grid / Level. */
+@Composable
+fun BmScopesPanel(
+    monitorConfig: MonitoringConfig,
+    onUpdateMonitoring: (MonitoringConfig) -> Unit,
+    paradeEnabled: Boolean,
+    vectorscopeEnabled: Boolean,
+    onScopes: (Boolean, Boolean) -> Unit,
+    guide: CompositionGuide,
+    onGuide: (CompositionGuide) -> Unit,
+    levelEnabled: Boolean,
+    onLevel: (Boolean) -> Unit,
+    onClose: () -> Unit,
+) {
+    BmSubMenu("Scopes & Guides", onClose) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ProChip("Zebra", monitorConfig.zebraEnabled) {
+                onUpdateMonitoring(monitorConfig.copy(zebraEnabled = !monitorConfig.zebraEnabled))
+            }
+            ProChip("Peaking", monitorConfig.focusPeakingEnabled) {
+                onUpdateMonitoring(monitorConfig.copy(focusPeakingEnabled = !monitorConfig.focusPeakingEnabled))
+            }
+            ProChip("False Color", monitorConfig.falseColorEnabled) {
+                onUpdateMonitoring(monitorConfig.copy(falseColorEnabled = !monitorConfig.falseColorEnabled))
+            }
+            ProChip("Level", levelEnabled) { onLevel(!levelEnabled) }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ProChip("Histogram", monitorConfig.histogramEnabled) {
+                onUpdateMonitoring(monitorConfig.copy(histogramEnabled = !monitorConfig.histogramEnabled))
+            }
+            ProChip("Waveform", monitorConfig.waveformEnabled) {
+                onUpdateMonitoring(monitorConfig.copy(waveformEnabled = !monitorConfig.waveformEnabled))
+            }
+            ProChip("Parade", paradeEnabled) { onScopes(!paradeEnabled, vectorscopeEnabled) }
+            ProChip("Vector", vectorscopeEnabled) { onScopes(paradeEnabled, !vectorscopeEnabled) }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompositionGuide.entries.forEach { g ->
+                ProChip(g.label, guide == g) { onGuide(g) }
+            }
+        }
+    }
+}
+
+/**
+ * Full-screen in-app Quick Gallery Preview: swipeable pager, pinch-to-zoom, real PhotoExifReader
+ * metadata overlay, Share button, external Open action, and Delete confirmation dialog.
+ */
+@Composable
+fun QuickGalleryViewer(
+    initialItems: List<MediaItemMetadata>,
+    initialIndex: Int,
+    controller: CameraXController,
+    onClose: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val items = remember(initialItems) { mutableStateListOf<MediaItemMetadata>().apply { addAll(initialItems) } }
+    if (items.isEmpty()) {
+        onClose()
+        return
+    }
+    val pagerState = rememberPagerState(
+        initialPage = initialIndex.coerceIn(0, items.lastIndex),
+        pageCount = { items.size },
+    )
+    var showExif by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<MediaItemMetadata?>(null) }
+
+    val currentItem = items.getOrNull(pagerState.currentPage)
+    val exif by produceState<PhotoExifMetadata?>(null, currentItem?.uri) {
+        value = if (currentItem != null && !currentItem.isVideo) {
+            withContext(Dispatchers.IO) { controller.photoExifReader.read(currentItem.uri) }
+        } else null
+    }
+    val sidecar = remember(currentItem?.uri) { currentItem?.let { controller.clipSidecars.get(it.uri) } }
+
+    Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
+        HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+            val item = items[page]
+            var scale by remember(item.uri) { mutableFloatStateOf(1f) }
+            var offset by remember(item.uri) { mutableStateOf(Offset.Zero) }
+            val bitmap by produceState<android.graphics.Bitmap?>(null, item.uri) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val uri = Uri.parse(item.uri)
+                        if (item.isVideo) {
+                            ctx.contentResolver.loadThumbnail(uri, Size(1024, 1024), null)
+                        } else {
+                            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+                            var sample = 1
+                            while (maxOf(opts.outWidth / sample, opts.outHeight / sample) > 1600) sample *= 2
+                            val decOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                            ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, decOpts) }
+                                ?: ctx.contentResolver.loadThumbnail(uri, Size(1024, 1024), null)
+                        }
+                    }.getOrNull()
+                }
+            }
+
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(item.uri) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                            scale = nextScale
+                            offset = if (nextScale > 1.02f) offset + pan else Offset.Zero
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = bitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = item.displayName,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y,
+                            ),
+                    )
+                } else {
+                    Text(if (item.isRaw) "RAW preview unavailable" else "Loading…", color = Tokens.Muted, fontSize = 13.sp)
+                }
+                if (item.isVideo) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .clickable {
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(Intent.ACTION_VIEW)
+                                            .setDataAndType(Uri.parse(item.uri), item.mimeType)
+                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                    ) {
+                        Text("Play Video", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        // Top bar
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .background(Color.Black.copy(alpha = 0.62f))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(currentItem?.displayName ?: "", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${pagerState.currentPage + 1} / ${items.size}", color = Tokens.Muted, fontSize = 11.sp)
+            }
+            Text(
+                "Close",
+                color = Tokens.Accent,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable(onClick = onClose).padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+
+        // Bottom info + actions bar
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .background(Color.Black.copy(alpha = 0.72f))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (showExif && currentItem != null) {
+                Text(
+                    buildString {
+                        append(if (currentItem.isVideo) "Video" else if (currentItem.isRaw) "RAW DNG" else "Photo")
+                        currentItem.width?.let { w -> currentItem.height?.let { h -> append(" · ${w}×$h") } }
+                        currentItem.sizeBytes?.let { append(" · %.1f MB".format(it / 1_048_576.0)) }
+                        exif?.let { e ->
+                            e.iso?.let { append("\nISO $it") }
+                            e.exposureTimeSeconds?.let { append(" · ${it}s") }
+                            e.fNumber?.let { append(" · f/%.1f".format(it)) }
+                            e.focalLengthMm?.let { append(" · %.1fmm".format(it)) }
+                            e.whiteBalanceAuto?.let { append(" · WB ${if (it) "Auto" else "Manual"}") }
+                        }
+                        sidecar?.let { sc ->
+                            append("\nProfile ${sc.colorProfile.label}")
+                            sc.lutTitle?.let { append(" · LUT $it") }
+                            sc.kelvin?.let { append(" · ${it}K") }
+                        }
+                    },
+                    color = Color(0xFFD0D3D6),
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                ProChip(if (showExif) "Hide Info" else "EXIF", showExif) { showExif = !showExif }
+                ProChip("Open", false) {
+                    currentItem?.let { item ->
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(Intent.ACTION_VIEW)
+                                    .setDataAndType(Uri.parse(item.uri), item.mimeType)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            )
+                        }
+                    }
+                }
+                ProChip("Share", false) {
+                    currentItem?.let { item ->
+                        runCatching {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = item.mimeType
+                                putExtra(Intent.EXTRA_STREAM, Uri.parse(item.uri))
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            ctx.startActivity(Intent.createChooser(send, "Share media"))
+                        }
+                    }
+                }
+                ProChip("Delete", false, accent = Tokens.Record) {
+                    pendingDelete = currentItem
+                }
+            }
+        }
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = Color(0xFF16191D),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFD0D3D6),
+            title = { Text("Delete media?") },
+            text = { Text("Permanently remove ${target.displayName} from this device?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ok = controller.mediaBrowser.delete(target.uri)
+                    pendingDelete = null
+                    if (ok) {
+                        items.removeAll { it.uri == target.uri }
+                        if (items.isEmpty()) onClose()
+                    }
+                }) {
+                    Text("Delete", color = Tokens.Record, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel", color = Tokens.Accent)
+                }
+            },
+        )
     }
 }

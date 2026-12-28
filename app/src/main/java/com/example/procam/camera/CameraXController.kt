@@ -89,13 +89,29 @@ class CameraXController(private val context: Context) : CameraController {
     private val _activeExtensionHdr = MutableStateFlow(false)
     val activeExtensionHdr = _activeExtensionHdr.asStateFlow()
 
-    private val _blurConfig = MutableStateFlow(DepthBlurConfig())
+    private val _blurConfig = MutableStateFlow(
+        DepthBlurConfig(
+            mode = restoredSettings.blurMode,
+            strength = restoredSettings.blurStrength,
+            focusRadius = restoredSettings.blurFocusRadius,
+            highlightBoost = restoredSettings.blurHighlightBoost,
+            useMlSegmentation = restoredSettings.blurUseMl,
+            preferDeviceBokeh = restoredSettings.blurPreferDeviceBokeh,
+            bakeIntoVideo = restoredSettings.blurBakeIntoVideo,
+        ).sanitized()
+    )
     val blurConfig = _blurConfig.asStateFlow()
 
     private val _activeExtensionBokeh = MutableStateFlow(false)
     val activeExtensionBokeh = _activeExtensionBokeh.asStateFlow()
 
-    private val _faceTrackingConfig = MutableStateFlow(FaceTrackingConfig())
+    private val _faceTrackingConfig = MutableStateFlow(
+        FaceTrackingConfig(
+            enabled = restoredSettings.faceTrackingEnabled,
+            eyeAfEnabled = restoredSettings.faceEyeAfEnabled,
+            linkBlurToFace = restoredSettings.faceLinkBlur,
+        )
+    )
     val faceTrackingConfig = _faceTrackingConfig.asStateFlow()
 
     private val _detectedFaces = MutableStateFlow<List<DetectedFace>>(emptyList())
@@ -104,30 +120,92 @@ class CameraXController(private val context: Context) : CameraController {
     private val _faceSensorAspect = MutableStateFlow(0.75f)
     val faceSensorAspect = _faceSensorAspect.asStateFlow()
 
+    private val _activeLutFile = MutableStateFlow<String?>(restoredSettings.activeLutFile)
+    val activeLutFile = _activeLutFile.asStateFlow()
+
     private val _activeLutName = MutableStateFlow<String?>(null)
     val activeLutName = _activeLutName.asStateFlow()
 
-    private val _activeLutBake = MutableStateFlow(false)
+    private val _activeLutBake = MutableStateFlow(restoredSettings.activeLutBake)
     val activeLutBake = _activeLutBake.asStateFlow()
 
-    private val _enhancePreset = MutableStateFlow(EnhancePreset.OFF)
+    private val _enhancePreset = MutableStateFlow(restoredSettings.enhancePreset)
     val enhancePreset = _enhancePreset.asStateFlow()
 
-    private val _enhanceConfig = MutableStateFlow(ImageEnhanceConfig())
+    private val _enhanceConfig = MutableStateFlow(
+        ImageEnhanceConfig(
+            denoise = restoredSettings.enhanceDenoise,
+            sharpen = restoredSettings.enhanceSharpen,
+            clarity = restoredSettings.enhanceClarity,
+            contrast = restoredSettings.enhanceContrast,
+            vibrance = restoredSettings.enhanceVibrance,
+            microToneBalance = restoredSettings.enhanceMicroTone,
+            faceAware = restoredSettings.enhanceFaceAware,
+        ).sanitized()
+    )
     val enhanceConfig = _enhanceConfig.asStateFlow()
+
+    private val _guide = MutableStateFlow(restoredSettings.guide)
+    val guide = _guide.asStateFlow()
+
+    private val _levelEnabled = MutableStateFlow(restoredSettings.levelEnabled)
+    val levelEnabled = _levelEnabled.asStateFlow()
+
+    private val _levelMetersEnabled = MutableStateFlow(restoredSettings.levelMetersEnabled)
+    val levelMetersEnabled = _levelMetersEnabled.asStateFlow()
+
+    private val _useSlateNaming = MutableStateFlow(restoredSettings.useSlateNaming)
+    val useSlateNaming = _useSlateNaming.asStateFlow()
+
+    private val _simpleHud = MutableStateFlow(restoredSettings.simpleHud)
+    val simpleHud = _simpleHud.asStateFlow()
+
+    private val _hapticsEnabled = MutableStateFlow(restoredSettings.hapticsEnabled)
+    val hapticsEnabled = _hapticsEnabled.asStateFlow()
+
+    private val _recordingMuted = MutableStateFlow(false)
+    val recordingMuted = _recordingMuted.asStateFlow()
+
+    private val _monitoringConfig = MutableStateFlow(
+        MonitoringConfig(
+            zebraEnabled = restoredSettings.zebraEnabled,
+            zebraThreshold = restoredSettings.zebraThreshold,
+            focusPeakingEnabled = restoredSettings.focusPeakingEnabled,
+            histogramEnabled = restoredSettings.histogramEnabled,
+            waveformEnabled = restoredSettings.waveformEnabled,
+            falseColorEnabled = restoredSettings.falseColorEnabled,
+        )
+    )
+    val monitoringConfig = _monitoringConfig.asStateFlow()
+
+    private val _paradeEnabled = MutableStateFlow(restoredSettings.paradeEnabled)
+    val paradeEnabled = _paradeEnabled.asStateFlow()
+
+    private val _vectorscopeEnabled = MutableStateFlow(restoredSettings.vectorscopeEnabled)
+    val vectorscopeEnabled = _vectorscopeEnabled.asStateFlow()
+
+    private val _screenFlashActive = MutableStateFlow(false)
+    val screenFlashActive = _screenFlashActive.asStateFlow()
 
     private var lastFaceUpdateMs = 0L
     private var lastEyeAfMs = 0L
     private var lastEyeAfTarget: NormPoint? = null
     @Volatile var settingsOpen: Boolean = false
 
-    private val _slateInfo = MutableStateFlow(SlateInfo())
+    private val _slateInfo = MutableStateFlow(
+        SlateInfo(
+            project = restoredSettings.slateProject,
+            reel = restoredSettings.slateReel,
+            scene = restoredSettings.slateScene,
+            take = restoredSettings.slateTake,
+        )
+    )
     val slateInfo = _slateInfo.asStateFlow()
 
-    private val _orientationLock = MutableStateFlow(OrientationLockMode.AUTO)
+    private val _orientationLock = MutableStateFlow(restoredSettings.orientationLock)
     val orientationLock = _orientationLock.asStateFlow()
 
-    private val _volumeButtonAction = MutableStateFlow(VolumeButtonAction.SHUTTER_OR_RECORD)
+    private val _volumeButtonAction = MutableStateFlow(restoredSettings.volumeButtonAction)
     val volumeButtonAction = _volumeButtonAction.asStateFlow()
 
     private val _cleanScreen = MutableStateFlow(CleanScreenState())
@@ -178,13 +256,16 @@ class CameraXController(private val context: Context) : CameraController {
 
     private val _activePhotoConfig = MutableStateFlow(
         PhotoConfig(
+            aspectRatio = restoredSettings.photoAspectRatio,
             format = restoredSettings.photoFormat,
+            timer = restoredSettings.photoTimer,
+            burst = BurstConfig(count = restoredSettings.burstCount),
             mirrorFrontCamera = restoredSettings.mirrorFrontPhoto,
         )
     )
     val activePhotoConfig = _activePhotoConfig.asStateFlow()
 
-    private val _activeColorProfile = MutableStateFlow(ColorProfile.SDR_STANDARD)
+    private val _activeColorProfile = MutableStateFlow(restoredSettings.activeColorProfile)
     val activeColorProfile = _activeColorProfile.asStateFlow()
 
     private val _pauseState = MutableStateFlow(VideoPauseState.ACTIVE)
@@ -207,9 +288,32 @@ class CameraXController(private val context: Context) : CameraController {
     private var video: VideoCapture<Recorder>? = null
     private var analysis: ImageAnalysis? = null
     private var activeLut: LutConfig? = null
-    private var activeMonitoringConfig: MonitoringConfig = MonitoringConfig()
+    private var activeMonitoringConfig: MonitoringConfig = _monitoringConfig.value
     private var lastEffectiveVideoConfig: VideoConfig = VideoConfig()
     private var lastEffectivePhotoConfig: PhotoConfig = PhotoConfig()
+
+    init {
+        monitoring.updateConfig(_monitoringConfig.value)
+        monitoring.paradeEnabled = _paradeEnabled.value
+        monitoring.vectorscopeEnabled = _vectorscopeEnabled.value
+        val savedLutFile = _activeLutFile.value
+        if (!savedLutFile.isNullOrBlank()) {
+            val loaded = lutLibrary.loadSaved(savedLutFile)
+            if (loaded is LutParseResult.Success) {
+                val cfg = loaded.lut.copy(bakeIntoRecording = _activeLutBake.value)
+                activeLut = cfg
+                _activeLutName.value = cfg.title
+                lutProcessor.setLut(cfg)
+            } else {
+                _activeLutFile.value = null
+            }
+        }
+        lutProcessor.setBlur(_blurConfig.value)
+        lutProcessor.setGrading(
+            contrast = _enhanceConfig.value.contrast,
+            vibrance = _enhanceConfig.value.vibrance,
+        )
+    }
 
     private fun isExtensionHdrAvailable(front: Boolean): Boolean {
         val ext = extensionsManager ?: return false
@@ -562,7 +666,9 @@ class CameraXController(private val context: Context) : CameraController {
                         .also { it.setAnalyzer(monitoring.executor, monitoring) }
                 } else null
 
-                val wantGpuEffect = activeLut != null || (curBlur.isRealTimeGpuActive && !usingVendorExtension)
+                val wantLiveGrading = _enhanceConfig.value.contrast > 0.01f || _enhanceConfig.value.vibrance > 0.01f
+                val wantGpuEffect = activeLut != null ||
+                    ((curBlur.isRealTimeGpuActive || wantLiveGrading) && !usingVendorExtension)
                 val bakeEffectToVideo = (activeLut?.bakeIntoRecording == true) ||
                     (request.mode == Mode.VIDEO && curBlur.mode == BlurMode.CINEMATIC && curBlur.isActive && curBlur.bakeIntoVideo)
 
@@ -667,7 +773,14 @@ class CameraXController(private val context: Context) : CameraController {
         }
 
         override fun setFlashMode(on: Boolean) {
-            photo?.flashMode = if (on) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+            val useScreenFlash = on && engine.state.front &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            _screenFlashActive.value = useScreenFlash
+            photo?.flashMode = when {
+                !on -> ImageCapture.FLASH_MODE_OFF
+                useScreenFlash -> ImageCapture.FLASH_MODE_SCREEN
+                else -> ImageCapture.FLASH_MODE_ON
+            }
         }
 
         override fun setExposure(index: Int): Boolean {
@@ -695,14 +808,18 @@ class CameraXController(private val context: Context) : CameraController {
             val capture = photo ?: return onResult(null, "Photo capture not ready")
             val cfg = lastEffectivePhotoConfig
             val mirror = engine.state.front && cfg.mirrorFrontCamera
+            val activeSlate = if (_useSlateNaming.value) _slateInfo.value else null
             val wrapped: (String?, String?) -> Unit = { uri, err ->
-                if (uri != null) recordSidecarForUri(uri)
+                if (uri != null) {
+                    recordSidecarForUri(uri)
+                    if (_useSlateNaming.value) incrementTake()
+                }
                 diagnosticLog.log("PHOTO", if (uri != null) "Saved $uri" else "Error: $err")
                 onResult(uri, err)
             }
             when (cfg.format) {
                 PhotoFormat.RAW_DNG -> {
-                    photos.takeRaw(capture, rawPlusJpeg = false, mirrorHorizontal = mirror, onResult = wrapped)
+                    photos.takeRaw(capture, rawPlusJpeg = false, mirrorHorizontal = mirror, slate = activeSlate, onResult = wrapped)
                     return
                 }
                 PhotoFormat.RAW_PLUS_JPEG -> {
@@ -710,6 +827,7 @@ class CameraXController(private val context: Context) : CameraController {
                         capture,
                         rawPlusJpeg = true,
                         mirrorHorizontal = mirror,
+                        slate = activeSlate,
                         onAdditionalSaved = { extraUri -> recordSidecarForUri(extraUri) },
                         onResult = wrapped,
                     )
@@ -722,6 +840,7 @@ class CameraXController(private val context: Context) : CameraController {
             val blur = _blurConfig.value
             val enhance = _enhanceConfig.value
             val capturedFaces = _detectedFaces.value
+            val cropSquare = cfg.aspectRatio == PhotoAspectRatio.RATIO_1_1
             val useCpuPortraitBlur = blur.mode == BlurMode.PORTRAIT &&
                 blur.isActive &&
                 !_activeExtensionBokeh.value
@@ -730,10 +849,13 @@ class CameraXController(private val context: Context) : CameraController {
                 enhanceConfig = enhance,
                 blurConfig = if (useCpuPortraitBlur) blur else DepthBlurConfig(),
                 detectedFaces = capturedFaces,
+                cropSquare = cropSquare,
+                slate = activeSlate,
                 outputPrefix = when {
                     hdr == PhotoHdrMode.SINGLE_FRAME -> "HDR"
                     useCpuPortraitBlur -> "PORT"
                     enhance.isActive -> "ENH"
+                    cropSquare -> "SQ"
                     else -> "PRO"
                 },
             )
@@ -776,7 +898,7 @@ class CameraXController(private val context: Context) : CameraController {
                     }
                 }
                 else -> {
-                    photos.take(capture, mirrorHorizontal = mirror, onResult = wrapped)
+                    photos.take(capture, mirrorHorizontal = mirror, slate = activeSlate, onResult = wrapped)
                 }
             }
         }
@@ -842,9 +964,10 @@ class CameraXController(private val context: Context) : CameraController {
             reason: String?,
             onResult: (String?, String?) -> Unit,
         ) {
+            val activeSlate = if (_useSlateNaming.value) _slateInfo.value else null
             ioExecutor.execute {
                 val saved = runCatching {
-                    val values = mediaValues("IMG", "image/jpeg", "Pictures")
+                    val values = mediaValues("IMG", "image/jpeg", "Pictures", slate = activeSlate)
                     val uri = checkNotNull(context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
                     file.inputStream().use { inp ->
                         checkNotNull(context.contentResolver.openOutputStream(uri)).use { out -> inp.copyTo(out) }
@@ -863,9 +986,11 @@ class CameraXController(private val context: Context) : CameraController {
             capture.targetRotation = rotation
             pauseController.reset()
             _pauseState.value = pauseController.pauseState
+            _recordingMuted.value = false
             audioEngine.resetMeter()
+            val activeSlate = if (_useSlateNaming.value) _slateInfo.value else null
 
-            recorder.start(capture, audio) { event ->
+            recorder.start(capture, audio, slate = activeSlate) { event ->
                 when (event) {
                     is VideoRecordEvent.Start -> callbacks.onStarted()
                     is VideoRecordEvent.Pause -> {
@@ -887,6 +1012,7 @@ class CameraXController(private val context: Context) : CameraController {
                     is VideoRecordEvent.Finalize -> {
                         pauseController.reset()
                         _pauseState.value = pauseController.pauseState
+                        _recordingMuted.value = false
                         val uri = VideoRecorder.savedUri(event)
                         if (uri != null) {
                             recordSidecarForUri(uri)
@@ -989,16 +1115,42 @@ class CameraXController(private val context: Context) : CameraController {
     override fun focus(x: Float, y: Float) = engine.focus(x, y)
     override fun zoomBy(factor: Float) = engine.zoomBy(factor)
     override fun takePhoto() = engine.takePhoto()
+    fun takePhoto(onComplete: () -> Unit) = engine.takePhoto(onComplete)
     override fun startRecording(audio: Boolean) = engine.startRecording(audio)
     override fun stopRecording() = engine.stopRecording()
 
-    // Non-breaking engine control hooks for upcoming UI phases:
+    // Non-breaking engine control hooks:
     fun pauseRecording() {
         if (pauseController.canPause(engine.state.recording)) recorder.pause()
     }
 
     fun resumeRecording() {
         if (pauseController.canResume(engine.state.recording)) recorder.resume()
+    }
+
+    fun toggleRecordingMute(): Boolean {
+        if (engine.state.recording != Recording.RECORDING) return false
+        val next = !_recordingMuted.value
+        val ok = recorder.setMuted(next)
+        if (ok) _recordingMuted.value = next
+        return ok
+    }
+
+    fun lockAeAf(x: Float, y: Float) {
+        val factory = view?.meteringPointFactory ?: return
+        val pt = factory.createPoint(x, y)
+        val action = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+            .disableAutoCancel()
+            .build()
+        camera?.cameraControl?.startFocusAndMetering(action)
+        manualControls.setAeLock(true)
+        manualControls.setAfLock(true, manualControls.state.value.focusDistanceDiopters.value ?: 0f)
+    }
+
+    fun unlockAeAf() {
+        manualControls.setAeLock(false)
+        manualControls.setAutoFocus()
+        camera?.cameraControl?.cancelFocusAndMetering()
     }
 
     fun updateVideoConfig(config: VideoConfig) {
@@ -1008,14 +1160,44 @@ class CameraXController(private val context: Context) : CameraController {
     }
 
     fun updatePhotoConfig(config: PhotoConfig) {
-        _activePhotoConfig.value = config
-        if (engine.state.mode == Mode.PHOTO && !engine.state.busy) engine.retry()
+        var next = config
+        if (next.burst.count > 1) {
+            if (_multiFrameStackEnabled.value) _multiFrameStackEnabled.value = false
+            if (_photoHdrMode.value == PhotoHdrMode.BRACKET_3) _photoHdrMode.value = PhotoHdrMode.OFF
+        }
+        val prevFormat = _activePhotoConfig.value.format
+        val prevRatio = _activePhotoConfig.value.aspectRatio
+        _activePhotoConfig.value = next
+        if (engine.state.mode == Mode.PHOTO && !engine.state.busy &&
+            (prevFormat != next.format || prevRatio != next.aspectRatio)
+        ) {
+            engine.retry()
+        }
         persistCurrentSettings()
+    }
+
+    /** Applies a shooting preset atomically with at most ONE camera unbind/rebind cycle. */
+    fun applyProfile(profile: CameraProfile) {
+        val caps = _currentLensCapabilities.value
+        val effectiveProfile = if (caps != null) ColorEngineRules.resolveProfile(profile.colorProfile, caps) else profile.colorProfile
+        val targetDr = ColorEngineRules.dynamicRangeFor(effectiveProfile)
+        _activeVideoConfig.value = profile.videoConfig.copy(dynamicRange = targetDr)
+        _activePhotoConfig.value = profile.photoConfig
+        _activeColorProfile.value = effectiveProfile
+        _guide.value = profile.guide
+        manualControls.setFlatToneCurve(effectiveProfile == ColorProfile.FLAT_TONE_CURVE)
+        persistCurrentSettings()
+        if (engine.state.mode != profile.mode) {
+            engine.setMode(profile.mode)
+        } else if (!engine.state.busy) {
+            engine.retry()
+        }
     }
 
     fun setMonitoringConfig(config: MonitoringConfig) {
         val hadAnalysis = analysis != null
         activeMonitoringConfig = config
+        _monitoringConfig.value = config
         monitoring.updateConfig(config)
         val wantAnalysis = config.anyEnabled || monitoring.paradeEnabled || monitoring.vectorscopeEnabled
         // Never flicker/rebind when toggling between scopes while ImageAnalysis is already bound
@@ -1025,6 +1207,7 @@ class CameraXController(private val context: Context) : CameraController {
         } else if (wantAnalysis && !hadAnalysis && !_monitoringUsingFallback.value && !engine.state.busy) {
             engine.retry()
         }
+        persistCurrentSettings()
     }
 
     fun setColorProfile(profile: ColorProfile) {
@@ -1038,27 +1221,77 @@ class CameraXController(private val context: Context) : CameraController {
         persistCurrentSettings()
     }
 
-    fun setLut(lut: LutConfig?) {
+    fun setLut(lut: LutConfig?, fileName: String? = null) {
+        val hadLut = activeLut != null
         activeLut = lut
+        _activeLutFile.value = if (lut != null) (fileName ?: _activeLutFile.value) else null
         _activeLutName.value = lut?.title
         _activeLutBake.value = lut?.bakeIntoRecording == true
         lutProcessor.setLut(lut)
-        if (!engine.state.busy) engine.retry()
+        persistCurrentSettings()
+        val hasLut = lut != null
+        if ((hadLut != hasLut || lut?.bakeIntoRecording == true) && !engine.state.busy) {
+            engine.retry()
+        }
     }
 
-    fun setSlateInfo(slate: SlateInfo) { _slateInfo.value = slate }
-    fun incrementTake() { _slateInfo.value = _slateInfo.value.nextTake() }
+    fun setSlateInfo(slate: SlateInfo) {
+        _slateInfo.value = slate
+        persistCurrentSettings()
+    }
+
+    fun incrementTake() {
+        _slateInfo.value = _slateInfo.value.nextTake()
+        persistCurrentSettings()
+    }
+
+    fun setGuide(next: CompositionGuide) {
+        _guide.value = next
+        persistCurrentSettings()
+    }
+
+    fun setLevelEnabled(enabled: Boolean) {
+        _levelEnabled.value = enabled
+        persistCurrentSettings()
+    }
+
+    fun setLevelMetersEnabled(enabled: Boolean) {
+        _levelMetersEnabled.value = enabled
+        persistCurrentSettings()
+    }
+
+    fun setUseSlateNaming(enabled: Boolean) {
+        _useSlateNaming.value = enabled
+        persistCurrentSettings()
+    }
+
+    fun setSimpleHud(enabled: Boolean) {
+        _simpleHud.value = enabled
+        persistCurrentSettings()
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        _hapticsEnabled.value = enabled
+        persistCurrentSettings()
+    }
 
     fun setOrientationLock(mode: OrientationLockMode) {
         _orientationLock.value = mode
         engine.setRotation(OrientationResolver.resolve(lastRawSensorRotation, mode))
+        persistCurrentSettings()
     }
 
-    fun setVolumeButtonAction(action: VolumeButtonAction) { _volumeButtonAction.value = action }
+    fun setVolumeButtonAction(action: VolumeButtonAction) {
+        _volumeButtonAction.value = action
+        persistCurrentSettings()
+    }
+
     fun toggleCleanScreen() { _cleanScreen.value = _cleanScreen.value.toggle() }
 
     fun setColorScopes(parade: Boolean, vectorscope: Boolean) {
         val hadAnalysis = analysis != null
+        _paradeEnabled.value = parade
+        _vectorscopeEnabled.value = vectorscope
         monitoring.paradeEnabled = parade
         monitoring.vectorscopeEnabled = vectorscope
         monitoring.clearIfIdle()
@@ -1068,6 +1301,7 @@ class CameraXController(private val context: Context) : CameraController {
         } else if (wantAnalysis && !hadAnalysis && !_monitoringUsingFallback.value && !engine.state.busy) {
             engine.retry()
         }
+        persistCurrentSettings()
     }
 
     fun selectLensStop(stop: LensStop) {
@@ -1118,6 +1352,14 @@ class CameraXController(private val context: Context) : CameraController {
         remoteServer = null
     }
 
+    fun getLocalIpAddress(): String? = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+            ?.filter { it.isUp && !it.isLoopback }
+            ?.flatMap { it.inetAddresses.toList() }
+            ?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+            ?.hostAddress
+    }.getOrNull()
+
     fun recordSidecarForUri(uri: String) {
         val m = manualControls.state.value
         val caps = _currentLensCapabilities.value
@@ -1143,6 +1385,12 @@ class CameraXController(private val context: Context) : CameraController {
     fun setPhotoHdrMode(mode: PhotoHdrMode) {
         val prev = _photoHdrMode.value
         _photoHdrMode.value = mode
+        if (mode == PhotoHdrMode.BRACKET_3 || mode == PhotoHdrMode.ULTRA_HDR) {
+            if (_multiFrameStackEnabled.value) _multiFrameStackEnabled.value = false
+            if (mode == PhotoHdrMode.BRACKET_3 && _activePhotoConfig.value.burst.count > 1) {
+                _activePhotoConfig.value = _activePhotoConfig.value.copy(burst = _activePhotoConfig.value.burst.copy(count = 1))
+            }
+        }
         diagnosticLog.log("HDR", "Photo HDR mode set to $mode")
         persistCurrentSettings()
         if (engine.state.mode == Mode.PHOTO && !engine.state.busy &&
@@ -1154,6 +1402,14 @@ class CameraXController(private val context: Context) : CameraController {
 
     fun setMultiFrameStackEnabled(enabled: Boolean) {
         _multiFrameStackEnabled.value = enabled
+        if (enabled) {
+            if (_photoHdrMode.value == PhotoHdrMode.BRACKET_3 || _photoHdrMode.value == PhotoHdrMode.ULTRA_HDR) {
+                _photoHdrMode.value = PhotoHdrMode.OFF
+            }
+            if (_activePhotoConfig.value.burst.count > 1) {
+                _activePhotoConfig.value = _activePhotoConfig.value.copy(burst = _activePhotoConfig.value.burst.copy(count = 1))
+            }
+        }
         diagnosticLog.log("STACK", "Multi-frame burst stack set to $enabled")
         persistCurrentSettings()
     }
@@ -1174,6 +1430,7 @@ class CameraXController(private val context: Context) : CameraController {
                 setFaceTrackingConfig(FaceTrackingConfig(enabled = true, eyeAfEnabled = true, linkBlurToFace = true))
             }
         }
+        persistCurrentSettings()
 
         val needRebindForEffect = prev.isRealTimeGpuActive != next.isRealTimeGpuActive ||
             (next.mode == BlurMode.CINEMATIC && prev.bakeIntoVideo != next.bakeIntoVideo) ||
@@ -1211,16 +1468,93 @@ class CameraXController(private val context: Context) : CameraController {
             manualControls.setFaceDetectMode(mode)
             diagnosticLog.log("FACE", "Face tracking enabled (mode=$mode, eyeAF=${config.eyeAfEnabled}, linkBlur=${config.linkBlurToFace})")
         }
+        persistCurrentSettings()
     }
 
     fun setEnhancePreset(preset: EnhancePreset) {
+        val wasLive = _enhanceConfig.value.contrast > 0.01f || _enhanceConfig.value.vibrance > 0.01f
+        val next = ImageEnhanceConfig.fromPreset(preset)
         _enhancePreset.value = preset
-        _enhanceConfig.value = ImageEnhanceConfig.fromPreset(preset)
+        _enhanceConfig.value = next
+        lutProcessor.setGrading(next.contrast, next.vibrance)
+        persistCurrentSettings()
+        val nowLive = next.contrast > 0.01f || next.vibrance > 0.01f
+        if (wasLive != nowLive && activeLut == null && !_blurConfig.value.isRealTimeGpuActive && !engine.state.busy) {
+            engine.retry()
+        }
         diagnosticLog.log("ENH", "Enhance preset set to ${preset.label}")
     }
 
     fun setEnhanceConfig(config: ImageEnhanceConfig) {
-        _enhanceConfig.value = config.sanitized()
+        val wasLive = _enhanceConfig.value.contrast > 0.01f || _enhanceConfig.value.vibrance > 0.01f
+        val next = config.sanitized()
+        _enhanceConfig.value = next
+        lutProcessor.setGrading(next.contrast, next.vibrance)
+        persistCurrentSettings()
+        val nowLive = next.contrast > 0.01f || next.vibrance > 0.01f
+        if (wasLive != nowLive && activeLut == null && !_blurConfig.value.isRealTimeGpuActive && !engine.state.busy) {
+            engine.retry()
+        }
+    }
+
+    fun resetAllSettings() {
+        settingsStore.clear()
+        val defaults = PersistedCameraSettings()
+        _activeVideoConfig.value = VideoConfig(
+            quality = VideoQuality.FHD,
+            fps = defaults.targetFps,
+            bitratePreset = defaults.bitratePreset,
+            stabilization = defaults.stabilization,
+            dynamicRange = defaults.dynamicRange,
+            audioEnabled = defaults.audioEnabled,
+            mirrorFrontCamera = defaults.mirrorFrontVideo,
+        )
+        _activePhotoConfig.value = PhotoConfig(
+            aspectRatio = defaults.photoAspectRatio,
+            format = defaults.photoFormat,
+            timer = defaults.photoTimer,
+            burst = BurstConfig(count = defaults.burstCount),
+            mirrorFrontCamera = defaults.mirrorFrontPhoto,
+        )
+        _photoHdrMode.value = defaults.photoHdrMode
+        _multiFrameStackEnabled.value = defaults.multiFrameStackEnabled
+        _activeColorProfile.value = defaults.activeColorProfile
+        activeLut = null
+        _activeLutFile.value = null
+        _activeLutName.value = null
+        _activeLutBake.value = false
+        lutProcessor.setLut(null)
+        val defBlur = DepthBlurConfig()
+        _blurConfig.value = defBlur
+        lutProcessor.setBlur(defBlur)
+        lutProcessor.setSegmentationMask(null)
+        _faceTrackingConfig.value = FaceTrackingConfig()
+        _detectedFaces.value = emptyList()
+        manualControls.setFaceDetectMode(FaceDetectMode.OFF)
+        _enhancePreset.value = EnhancePreset.OFF
+        _enhanceConfig.value = ImageEnhanceConfig()
+        lutProcessor.setGrading(0f, 0f)
+        _guide.value = defaults.guide
+        _levelEnabled.value = defaults.levelEnabled
+        _levelMetersEnabled.value = defaults.levelMetersEnabled
+        _useSlateNaming.value = defaults.useSlateNaming
+        _slateInfo.value = SlateInfo()
+        _orientationLock.value = defaults.orientationLock
+        _volumeButtonAction.value = defaults.volumeButtonAction
+        _simpleHud.value = defaults.simpleHud
+        _hapticsEnabled.value = defaults.hapticsEnabled
+        val defMon = MonitoringConfig()
+        activeMonitoringConfig = defMon
+        _monitoringConfig.value = defMon
+        _paradeEnabled.value = false
+        _vectorscopeEnabled.value = false
+        monitoring.updateConfig(defMon)
+        monitoring.paradeEnabled = false
+        monitoring.vectorscopeEnabled = false
+        monitoring.clearIfIdle()
+        manualControls.setFlatToneCurve(false)
+        diagnosticLog.log("SYS", "All settings reset to defaults")
+        if (!engine.state.busy) engine.retry()
     }
 
     fun buildFullDiagnosticBundle(): String = buildString {
@@ -1312,8 +1646,14 @@ class CameraXController(private val context: Context) : CameraController {
     private fun persistCurrentSettings() {
         val s = engine.state
         val v = _activeVideoConfig.value
+        val p = _activePhotoConfig.value
+        val b = _blurConfig.value
+        val f = _faceTrackingConfig.value
+        val e = _enhanceConfig.value
+        val m = _monitoringConfig.value
+        val sl = _slateInfo.value
         settingsStore.save(
-            settingsStore.load().copy(
+            PersistedCameraSettings(
                 mode = s.mode,
                 front = s.front,
                 quality = s.quality,
@@ -1322,11 +1662,56 @@ class CameraXController(private val context: Context) : CameraController {
                 stabilization = v.stabilization,
                 dynamicRange = v.dynamicRange,
                 mirrorFrontVideo = v.mirrorFrontCamera,
-                mirrorFrontPhoto = _activePhotoConfig.value.mirrorFrontCamera,
+                mirrorFrontPhoto = p.mirrorFrontCamera,
                 audioEnabled = v.audioEnabled,
+                gridEnabled = _guide.value != CompositionGuide.NONE,
+                guide = _guide.value,
                 photoHdrMode = _photoHdrMode.value,
-                photoFormat = _activePhotoConfig.value.format,
+                photoFormat = p.format,
+                photoAspectRatio = p.aspectRatio,
+                photoTimer = p.timer,
+                burstCount = p.burst.count,
                 multiFrameStackEnabled = _multiFrameStackEnabled.value,
+                activeColorProfile = _activeColorProfile.value,
+                activeLutFile = _activeLutFile.value,
+                activeLutBake = _activeLutBake.value,
+                blurMode = b.mode,
+                blurStrength = b.strength,
+                blurFocusRadius = b.focusRadius,
+                blurHighlightBoost = b.highlightBoost,
+                blurUseMl = b.useMlSegmentation,
+                blurPreferDeviceBokeh = b.preferDeviceBokeh,
+                blurBakeIntoVideo = b.bakeIntoVideo,
+                faceTrackingEnabled = f.enabled,
+                faceEyeAfEnabled = f.eyeAfEnabled,
+                faceLinkBlur = f.linkBlurToFace,
+                enhancePreset = _enhancePreset.value,
+                enhanceDenoise = e.denoise,
+                enhanceSharpen = e.sharpen,
+                enhanceClarity = e.clarity,
+                enhanceContrast = e.contrast,
+                enhanceVibrance = e.vibrance,
+                enhanceMicroTone = e.microToneBalance,
+                enhanceFaceAware = e.faceAware,
+                levelEnabled = _levelEnabled.value,
+                levelMetersEnabled = _levelMetersEnabled.value,
+                useSlateNaming = _useSlateNaming.value,
+                slateProject = sl.project,
+                slateReel = sl.reel,
+                slateScene = sl.scene,
+                slateTake = sl.take,
+                orientationLock = _orientationLock.value,
+                volumeButtonAction = _volumeButtonAction.value,
+                zebraEnabled = m.zebraEnabled,
+                zebraThreshold = m.zebraThreshold,
+                focusPeakingEnabled = m.focusPeakingEnabled,
+                histogramEnabled = m.histogramEnabled,
+                waveformEnabled = m.waveformEnabled,
+                falseColorEnabled = m.falseColorEnabled,
+                paradeEnabled = _paradeEnabled.value,
+                vectorscopeEnabled = _vectorscopeEnabled.value,
+                simpleHud = _simpleHud.value,
+                hapticsEnabled = _hapticsEnabled.value,
             )
         )
     }

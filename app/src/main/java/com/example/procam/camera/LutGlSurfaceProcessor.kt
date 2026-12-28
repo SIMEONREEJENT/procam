@@ -33,9 +33,14 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
     private val glHandler = Handler(glThread.looper)
     val glExecutor: Executor = Executor { cmd -> glHandler.post(cmd) }
 
+    private data class GpuGrading(val contrast: Float = 0f, val vibrance: Float = 0f) {
+        val isActive: Boolean get() = contrast > 0.01f || vibrance > 0.01f
+    }
+
     private val lutRef = AtomicReference<LutConfig?>(null)
     private val blurRef = AtomicReference(DepthBlurConfig())
     private val maskRef = AtomicReference<SegmentationMaskData?>(null)
+    private val gradingRef = AtomicReference(GpuGrading())
     private var lutDirty = false
     private var maskDirty = false
     private var released = false
@@ -70,6 +75,8 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
     private var uHighlightBoostLoc = -1
     private var uEllipticalScaleLoc = -1
     private var uBlurStepLoc = -1
+    private var uContrastLoc = -1
+    private var uVibranceLoc = -1
 
     private var inputSurfaceTexture: SurfaceTexture? = null
     private var inputSurface: Surface? = null
@@ -86,6 +93,10 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
 
     fun setBlur(config: DepthBlurConfig) {
         blurRef.set(config.sanitized())
+    }
+
+    fun setGrading(contrast: Float, vibrance: Float) {
+        gradingRef.set(GpuGrading(contrast.coerceIn(0f, 1f), vibrance.coerceIn(0f, 1f)))
     }
 
     fun setSegmentationMask(mask: SegmentationMaskData?) {
@@ -194,6 +205,7 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
         }
         val activeLut = lutRef.get()
         val blur = blurRef.get()
+        val grading = gradingRef.get()
         val blurStrength = if (blur.isRealTimeGpuActive) blur.strength else 0f
         val useMask = if (blur.isRealTimeGpuActive && blur.useMlSegmentation && hasMaskUniform > 0.5f) 1f else 0f
 
@@ -215,6 +227,8 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             GLES20.glUniform1f(uUseLutLoc, if (activeLut != null && lutSizeUniform >= 2f) 1f else 0f)
             GLES20.glUniform1f(uLutSizeLoc, lutSizeUniform)
             GLES20.glUniform1f(uHasMaskLoc, useMask)
+            GLES20.glUniform1f(uContrastLoc, grading.contrast)
+            GLES20.glUniform1f(uVibranceLoc, grading.vibrance)
 
             GLES20.glUniform1f(uBlurStrengthLoc, blurStrength)
             GLES20.glUniform2f(uFocalPointLoc, blur.focalX, 1f - blur.focalY)
@@ -350,6 +364,8 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
         uHighlightBoostLoc = GLES20.glGetUniformLocation(program, "uHighlightBoost")
         uEllipticalScaleLoc = GLES20.glGetUniformLocation(program, "uEllipticalScale")
         uBlurStepLoc = GLES20.glGetUniformLocation(program, "uBlurStep")
+        uContrastLoc = GLES20.glGetUniformLocation(program, "uContrast")
+        uVibranceLoc = GLES20.glGetUniformLocation(program, "uVibrance")
 
         val tex = IntArray(3)
         GLES20.glGenTextures(3, tex, 0)
@@ -453,6 +469,8 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
             uniform float uHighlightBoost;
             uniform vec2 uEllipticalScale;
             uniform vec2 uBlurStep;
+            uniform float uContrast;
+            uniform float uVibrance;
 
             vec3 applyLut3D(vec3 color) {
                 float n = uLutSize;
@@ -467,6 +485,22 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
                 vec3 c0 = texture2D(uLut, vec2(u0, v)).rgb;
                 vec3 c1 = texture2D(uLut, vec2(u1, v)).rgb;
                 return mix(c0, c1, f);
+            }
+
+            vec3 applyLiveGrading(vec3 c) {
+                if (uContrast > 0.01) {
+                    vec3 s = c * c * (3.0 - 2.0 * c);
+                    c = mix(c, s, uContrast * 0.45);
+                }
+                if (uVibrance > 0.01) {
+                    float luma = dot(c, vec3(0.299, 0.587, 0.114));
+                    float mx = max(c.r, max(c.g, c.b));
+                    float mn = min(c.r, min(c.g, c.b));
+                    float sat = mx - mn;
+                    float boost = uVibrance * 0.48 * (1.0 - sat);
+                    c = mix(vec3(luma), c, 1.0 + boost);
+                }
+                return clamp(c, 0.0, 1.0);
             }
 
             vec3 sampleBokeh(vec2 uv, vec3 center, float coc) {
@@ -509,6 +543,9 @@ class LutGlSurfaceProcessor : SurfaceProcessor {
                         vec3 blurred = sampleBokeh(vTexCoord, src.rgb, coc);
                         color = mix(src.rgb, blurred, coc);
                     }
+                }
+                if (uContrast > 0.01 || uVibrance > 0.01) {
+                    color = applyLiveGrading(color);
                 }
                 vec3 outColor = uUseLut > 0.5 ? applyLut3D(clamp(color, 0.0, 1.0)) : color;
                 gl_FragColor = vec4(outColor, src.a);

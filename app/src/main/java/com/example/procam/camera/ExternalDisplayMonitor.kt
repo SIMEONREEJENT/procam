@@ -52,4 +52,55 @@ class ExternalDisplayMonitor(context: Context) {
             }
         _displays.value = list
     }
+
+    fun getPresentationDisplay(displayId: Int): Display? =
+        displayManager.getDisplay(displayId)?.takeIf { it.displayId != Display.DEFAULT_DISPLAY }
+}
+
+/**
+ * Clean, HUD-free HDMI / USB-C monitor Presentation.
+ * Shows live mirrored preview frames pushed via [updateFrame] so the primary camera stream
+ * stays uninterrupted on devices whose HAL cannot bind a second concurrent Preview surface.
+ */
+class ExternalCleanFeedPresentation(
+    outerContext: Context,
+    display: Display,
+) : android.app.Presentation(outerContext, display) {
+    private var imageView: android.widget.ImageView? = null
+    private var statusText: android.widget.TextView? = null
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = android.widget.FrameLayout(context).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+        }
+        val iv = android.widget.ImageView(context).apply {
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+        val tv = android.widget.TextView(context).apply {
+            text = "ProCam Clean Feed Ready"
+            setTextColor(android.graphics.Color.argb(160, 255, 255, 255))
+            textSize = 18f
+            gravity = android.view.Gravity.CENTER
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.CENTER,
+            )
+        }
+        root.addView(iv)
+        root.addView(tv)
+        setContentView(root)
+        imageView = iv
+        statusText = tv
+    }
+
+    fun updateFrame(bitmap: android.graphics.Bitmap) {
+        statusText?.visibility = android.view.View.GONE
+        imageView?.setImageBitmap(bitmap)
+    }
 }

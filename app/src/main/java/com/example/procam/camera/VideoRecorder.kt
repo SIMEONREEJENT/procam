@@ -12,16 +12,29 @@ class VideoRecorder(private val context: Context) {
     private var active: ActiveRecording? = null
 
     @SuppressLint("MissingPermission") // caller confirms audio permission
-    fun start(capture: VideoCapture<Recorder>, audio: Boolean, onEvent: (VideoRecordEvent) -> Unit) {
+    fun start(
+        capture: VideoCapture<Recorder>,
+        audio: Boolean,
+        slate: SlateInfo? = null,
+        onEvent: (VideoRecordEvent) -> Unit,
+    ) {
         val options = MediaStoreOutputOptions.Builder(
             context.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-        ).setContentValues(mediaValues("VID", "video/mp4", "Movies")).build()
+        ).setContentValues(mediaValues("VID", "video/mp4", "Movies", slate = slate)).build()
         active = capture.output.prepareRecording(context, options)
             .apply { if (audio) withAudioEnabled() }
             .start(ContextCompat.getMainExecutor(context)) {
                 if (it is VideoRecordEvent.Finalize) active = null
                 onEvent(it)
             }
+    }
+
+    fun setMuted(muted: Boolean): Boolean {
+        val rec = active ?: return false
+        return runCatching {
+            rec.mute(muted)
+            true
+        }.getOrDefault(false)
     }
 
     fun pause() {

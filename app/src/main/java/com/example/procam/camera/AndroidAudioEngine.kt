@@ -42,9 +42,9 @@ class AndroidAudioEngine(context: Context) {
 
     private val _windNoiseReduction = MutableStateFlow(
         WindNoiseReductionStatus(
-            available = runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false),
+            available = false,
             enabled = false,
-            note = "Hardware noise suppression applies to AudioRecord sessions; CameraX Recorder manages mic processing internally.",
+            note = "CameraX Recorder manages microphone routing, gain, and noise suppression internally. These settings are preview-only until a custom AudioRecord + MediaCodec pipeline is added.",
         )
     )
     val windNoiseReduction = _windNoiseReduction.asStateFlow()

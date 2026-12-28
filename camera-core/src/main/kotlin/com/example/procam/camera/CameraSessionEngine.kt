@@ -169,10 +169,14 @@ class CameraSessionEngine(
         port.zoomBy(factor)
     }
 
-    fun takePhoto() {
-        if (!hasBoundCamera || !state.canTakePhoto) return
+    fun takePhoto(onComplete: (() -> Unit)? = null) {
+        if (!hasBoundCamera || !state.canTakePhoto) {
+            onComplete?.invoke()
+            return
+        }
         if (storagePolicy.level(storageProbe.freeBytes(), Mode.PHOTO) == StorageLevel.FULL) {
             update { it.copy(message = "Not enough storage for a photo") }
+            onComplete?.invoke()
             return
         }
         update { it.copy(capturing = true, message = null) }
@@ -184,6 +188,7 @@ class CameraSessionEngine(
                     message = error ?: "Photo saved",
                 )
             }
+            onComplete?.invoke()
         }
     }
 

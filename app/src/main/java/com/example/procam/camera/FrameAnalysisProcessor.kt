@@ -61,17 +61,34 @@ class FrameAnalysisProcessor(
     private val downsampledV = ByteArray(targetWidth * targetHeight)
     private val argbScratch = IntArray(targetWidth * targetHeight)
 
+    private class PublishSlot(
+        pixelCount: Int,
+        waveformSize: Int,
+        paradeSize: Int,
+        vectorscopeSize: Int,
+    ) {
+        val histogram = IntArray(256)
+        val waveform = IntArray(waveformSize)
+        val zebra = ByteArray(pixelCount)
+        val peaking = ByteArray(pixelCount)
+        val falseColor = IntArray(pixelCount)
+        val paradeR = IntArray(paradeSize)
+        val paradeG = IntArray(paradeSize)
+        val paradeB = IntArray(paradeSize)
+        val vectorscope = IntArray(vectorscopeSize)
+    }
+
     private val writeBuffers = LumaMonitoringBuffers(targetWidth, targetHeight)
     private val scopeBuffers = ColorScopeBuffers()
-    private val publishHistogram = IntArray(256)
-    private val publishWaveform = IntArray(writeBuffers.waveformColumns * writeBuffers.waveformBins)
-    private val publishZebra = ByteArray(targetWidth * targetHeight)
-    private val publishPeaking = ByteArray(targetWidth * targetHeight)
-    private val publishFalseColor = IntArray(targetWidth * targetHeight)
-    private val publishParadeR = IntArray(scopeBuffers.paradeR.size)
-    private val publishParadeG = IntArray(scopeBuffers.paradeG.size)
-    private val publishParadeB = IntArray(scopeBuffers.paradeB.size)
-    private val publishVectorscope = IntArray(scopeBuffers.vectorscope.size)
+    private val publishRing = Array(3) {
+        PublishSlot(
+            pixelCount = targetWidth * targetHeight,
+            waveformSize = writeBuffers.waveformColumns * writeBuffers.waveformBins,
+            paradeSize = scopeBuffers.paradeR.size,
+            vectorscopeSize = scopeBuffers.vectorscope.size,
+        )
+    }
+    private var ringIndex = 0
 
     @Volatile var paradeEnabled: Boolean = false
     @Volatile var vectorscopeEnabled: Boolean = false
@@ -167,13 +184,15 @@ class FrameAnalysisProcessor(
     }
 
     private fun processAndPublish(cfg: MonitoringConfig, anyScope: Boolean, startNs: Long, fallback: Boolean) {
+        val slot = publishRing[ringIndex]
+        ringIndex = (ringIndex + 1) % publishRing.size
         if (cfg.anyEnabled) {
             LumaMonitoringAnalyzer.analyze(downsampledLuma, writeBuffers, cfg)
-            if (cfg.histogramEnabled) System.arraycopy(writeBuffers.histogram, 0, publishHistogram, 0, publishHistogram.size)
-            if (cfg.waveformEnabled) System.arraycopy(writeBuffers.waveform, 0, publishWaveform, 0, publishWaveform.size)
-            if (cfg.zebraEnabled) System.arraycopy(writeBuffers.zebraMask, 0, publishZebra, 0, publishZebra.size)
-            if (cfg.focusPeakingEnabled) System.arraycopy(writeBuffers.peakingMask, 0, publishPeaking, 0, publishPeaking.size)
-            if (cfg.falseColorEnabled) System.arraycopy(writeBuffers.falseColorArgb, 0, publishFalseColor, 0, publishFalseColor.size)
+            if (cfg.histogramEnabled) System.arraycopy(writeBuffers.histogram, 0, slot.histogram, 0, slot.histogram.size)
+            if (cfg.waveformEnabled) System.arraycopy(writeBuffers.waveform, 0, slot.waveform, 0, slot.waveform.size)
+            if (cfg.zebraEnabled) System.arraycopy(writeBuffers.zebraMask, 0, slot.zebra, 0, slot.zebra.size)
+            if (cfg.focusPeakingEnabled) System.arraycopy(writeBuffers.peakingMask, 0, slot.peaking, 0, slot.peaking.size)
+            if (cfg.falseColorEnabled) System.arraycopy(writeBuffers.falseColorArgb, 0, slot.falseColor, 0, slot.falseColor.size)
         }
         if (anyScope) {
             ColorScopeAnalyzer.analyzeYuv(
@@ -182,12 +201,12 @@ class FrameAnalysisProcessor(
                 computeParade = paradeEnabled, computeVectorscope = vectorscopeEnabled,
             )
             if (paradeEnabled) {
-                System.arraycopy(scopeBuffers.paradeR, 0, publishParadeR, 0, publishParadeR.size)
-                System.arraycopy(scopeBuffers.paradeG, 0, publishParadeG, 0, publishParadeG.size)
-                System.arraycopy(scopeBuffers.paradeB, 0, publishParadeB, 0, publishParadeB.size)
+                System.arraycopy(scopeBuffers.paradeR, 0, slot.paradeR, 0, slot.paradeR.size)
+                System.arraycopy(scopeBuffers.paradeG, 0, slot.paradeG, 0, slot.paradeG.size)
+                System.arraycopy(scopeBuffers.paradeB, 0, slot.paradeB, 0, slot.paradeB.size)
             }
             if (vectorscopeEnabled) {
-                System.arraycopy(scopeBuffers.vectorscope, 0, publishVectorscope, 0, publishVectorscope.size)
+                System.arraycopy(scopeBuffers.vectorscope, 0, slot.vectorscope, 0, slot.vectorscope.size)
             }
         }
 
@@ -196,19 +215,19 @@ class FrameAnalysisProcessor(
 
         _snapshot.value = MonitoringFrameSnapshot(
             frameSequence = ++sequence,
-            histogram = publishHistogram,
-            waveform = publishWaveform,
+            histogram = slot.histogram,
+            waveform = slot.waveform,
             waveformColumns = writeBuffers.waveformColumns,
             waveformBins = writeBuffers.waveformBins,
             width = targetWidth,
             height = targetHeight,
-            zebraMask = publishZebra,
-            peakingMask = publishPeaking,
-            falseColorArgb = publishFalseColor,
-            paradeR = publishParadeR,
-            paradeG = publishParadeG,
-            paradeB = publishParadeB,
-            vectorscope = publishVectorscope,
+            zebraMask = slot.zebra,
+            peakingMask = slot.peaking,
+            falseColorArgb = slot.falseColor,
+            paradeR = slot.paradeR,
+            paradeG = slot.paradeG,
+            paradeB = slot.paradeB,
+            vectorscope = slot.vectorscope,
             clippedHighSamples = writeBuffers.clippedHighSamples,
             clippedLowSamples = writeBuffers.clippedLowSamples,
             totalSamples = writeBuffers.totalSamples,
