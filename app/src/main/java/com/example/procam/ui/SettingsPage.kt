@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +22,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -27,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,13 +43,19 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.procam.camera.*
 import kotlin.math.roundToInt
 
-private val DividerColor = Color(0xFF1F2226)
-private val ExpandedBg = Color(0xFF0C0E11)
-private val CardBg = Color(0xFF101317)
+private val SettingsCardBg = Color(0xFF11151B)
+private val SettingsCardBorder = Color(0xFF232934)
+private val SettingsInsetBg = Color(0xFF0A0D11)
+private val SettingsInsetBorder = Color(0xFF1B2029)
+private val SettingsDivider = Color(0xFF1B2028)
+private val SettingsTrayBg = Color(0xFF131820)
 
 /**
- * Collapsible Blackmagic-style Settings page with Reset to Defaults, synced LUT/preset controls,
- * honest audio notes, LAN remote IP readout, and a rock-solid, user-friendly App Updates card.
+ * Grouped-card Settings page with clear visual hierarchy:
+ * - Each category lives in an elevated rounded card with a tinted vector icon badge, bold title,
+ *   live summary subtitle, and smoothly rotating chevron.
+ * - Expanded child rows sit inside a recessed darker container using distinct Switch controls
+ *   for toggles, pill selectors for pickers, and muted labels for read-only diagnostics.
  */
 @Composable
 fun SettingsPage(
@@ -71,13 +82,12 @@ fun SettingsPage(
     var expandedRow by remember { mutableStateOf<String?>(null) }
     var showResetDialog by remember { mutableStateOf(false) }
 
-    // Collapsible top-level categories (App Updates opens by default when relevant)
+    var secUpdates by remember { mutableStateOf(true) }
     var secVideo by remember { mutableStateOf(false) }
     var secAudio by remember { mutableStateOf(false) }
     var secMonitoring by remember { mutableStateOf(false) }
     var secPhoto by remember { mutableStateOf(false) }
     var secWorkflow by remember { mutableStateOf(false) }
-    var secUpdates by remember { mutableStateOf(true) }
     var secDiagnostics by remember { mutableStateOf(false) }
 
     val vCfg by controller.activeVideoConfig.collectAsState()
@@ -104,7 +114,6 @@ fun SettingsPage(
     val battery = remember { controller.batteryMonitor.read() }
     val savedProfiles = remember { mutableStateListOf<CameraProfile>().apply { addAll(controller.profileRepository.loadAll()) } }
 
-    // Synced directly to controller so Color drawer <-> Settings never drift apart.
     val activeLutFile by controller.activeLutFile.collectAsState()
     val activeLutName by controller.activeLutName.collectAsState()
     val bakeIntoVideo by controller.activeLutBake.collectAsState()
@@ -134,7 +143,6 @@ fun SettingsPage(
     var repoInput by remember(repoSlug) { mutableStateOf(repoSlug) }
     var showAdvancedRepo by remember { mutableStateOf(false) }
 
-    // Immediately re-check permission & APK file whenever user returns from Android Settings!
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         controller.updater.onAppResumed(ctx)
     }
@@ -181,30 +189,38 @@ fun SettingsPage(
             .fillMaxSize()
             .background(Color.Black)
             .safeDrawingPadding()
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 16.dp),
     ) {
-        // Header: Settings + Reset + Done
+        // Header
         Row(
-            Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp),
+            Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 14.dp, start = 4.dp, end = 4.dp),
             Arrangement.SpaceBetween,
             Alignment.CenterVertically,
         ) {
-            Text("Settings", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Reset",
-                    color = Tokens.Warn,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable { showResetDialog = true }.padding(vertical = 6.dp),
-                )
-                Text(
-                    "Done",
-                    color = Tokens.Accent,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable(onClick = onClose).padding(horizontal = 4.dp, vertical = 6.dp),
-                )
+            Column {
+                Text("Settings", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Text("Tap a category card to expand", color = Tokens.Muted, fontSize = 11.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(0xFF1A1614))
+                        .border(0.6.dp, Tokens.Warn.copy(alpha = 0.35f), RoundedCornerShape(9.dp))
+                        .clickable { showResetDialog = true }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Text("Reset", color = Tokens.Warn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Tokens.Accent)
+                        .clickable(onClick = onClose)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                ) {
+                    Text("Done", color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -213,24 +229,33 @@ fun SettingsPage(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // ================= APP UPDATES (Redesigned, User-Friendly Card) =================
-            CollapsibleSection(
+            // ================= APP UPDATES =================
+            SettingsCategoryCard(
                 title = "App updates",
-                summary = when (val st = updateState) {
-                    is UpdateUiState.Available -> "${st.release.tagName} ready"
-                    is UpdateUiState.Downloading -> "${st.progressPercent}%"
-                    is UpdateUiState.NeedsInstallPermission -> "Permission needed"
-                    is UpdateUiState.ReadyToInstall -> "Ready to install"
-                    is UpdateUiState.UpToDate -> "Up to date"
-                    is UpdateUiState.Checking -> "Checking…"
-                    is UpdateUiState.Error -> "Action needed"
-                    UpdateUiState.Idle -> "v${controller.updater.currentVersionName()}"
+                subtitle = when (val st = updateState) {
+                    is UpdateUiState.Available -> "Update ${st.release.tagName} available"
+                    is UpdateUiState.Downloading -> "Downloading ${st.progressPercent}%"
+                    is UpdateUiState.NeedsInstallPermission -> "Permission needed to finish install"
+                    is UpdateUiState.ReadyToInstall -> "Ready to install ${st.release.tagName}"
+                    is UpdateUiState.UpToDate -> "Up to date · v${controller.updater.currentVersionName()}"
+                    is UpdateUiState.Checking -> "Checking GitHub releases…"
+                    is UpdateUiState.Error -> "Could not complete update check"
+                    UpdateUiState.Idle -> "Installed v${controller.updater.currentVersionName()} (build ${controller.updater.currentVersionCode()})"
                 },
+                accent = when (updateState) {
+                    is UpdateUiState.NeedsInstallPermission -> Tokens.Warn
+                    is UpdateUiState.Error -> Tokens.Record
+                    is UpdateUiState.UpToDate -> Tokens.Good
+                    else -> Tokens.Accent
+                },
+                icon = { ProUpdateIcon(it, size = 16.dp) },
                 expanded = secUpdates,
                 onToggle = { secUpdates = !secUpdates },
+                useInsetWrapper = false,
             ) {
-                AppUpdateCard(
+                AppUpdateCardContent(
                     updater = controller.updater,
                     state = updateState,
                     repoInput = repoInput,
@@ -257,41 +282,45 @@ fun SettingsPage(
             }
 
             // ================= VIDEO =================
-            CollapsibleSection(
+            SettingsCategoryCard(
                 title = "Video",
-                summary = "${uiState.quality?.label ?: "Auto"} · ${vCfg.fps?.toString() ?: "Auto"} fps",
+                subtitle = "${uiState.quality?.label ?: "Auto"} · ${vCfg.fps?.let { "$it fps" } ?: "Auto fps"} · ${colorProfile.label}",
+                accent = Color(0xFF47B5FF),
+                icon = { ProVideoIcon(it, size = 16.dp) },
                 expanded = secVideo,
                 onToggle = { secVideo = !secVideo },
             ) {
-                SettingsRow("Resolution", uiState.quality?.label ?: "Auto", hasChevron = true) { toggle("res") }
-                ExpandedChoices(expandedRow == "res") {
+                PickerRow("Resolution", uiState.quality?.label ?: "Auto", expandedRow == "res") { toggle("res") }
+                OptionTray(expandedRow == "res") {
                     uiState.qualities.forEach { q ->
-                        ChoiceText(q.label, q == uiState.quality, enabled = !uiState.busy) {
+                        ChoiceChip(q.label, q == uiState.quality, enabled = !uiState.busy) {
                             onSetQuality(q)
                             expandedRow = null
                         }
                     }
                 }
+                InsetDivider()
 
-                SettingsRow("Frame rate", vCfg.fps?.toString() ?: "Auto", hasChevron = supportedFps.isNotEmpty()) {
-                    if (supportedFps.isNotEmpty()) toggle("fps")
+                PickerRow("Frame rate", vCfg.fps?.let { "$it fps" } ?: "Auto", expandedRow == "fps", enabled = supportedFps.isNotEmpty()) {
+                    toggle("fps")
                 }
-                ExpandedChoices(expandedRow == "fps") {
-                    ChoiceText("Auto", vCfg.fps == null, !uiState.busy) {
+                OptionTray(expandedRow == "fps") {
+                    ChoiceChip("Auto", vCfg.fps == null, !uiState.busy) {
                         controller.updateVideoConfig(vCfg.copy(fps = null))
                         expandedRow = null
                     }
                     supportedFps.forEach { fps ->
-                        ChoiceText("$fps", vCfg.fps == fps, !uiState.busy) {
+                        ChoiceChip("$fps fps", vCfg.fps == fps, !uiState.busy) {
                             controller.updateVideoConfig(vCfg.copy(fps = fps))
                             expandedRow = null
                         }
                     }
                 }
+                InsetDivider()
 
                 val codecSummary = codecs.firstOrNull { it.codec == VideoCodec.HEVC && it.supported }?.let { "HEVC (Auto)" } ?: "Auto"
-                SettingsRow("Codec", codecSummary, hasChevron = true) { toggle("codec") }
-                ExpandedInfo(expandedRow == "codec") {
+                PickerRow("Codec info", codecSummary, expandedRow == "codec") { toggle("codec") }
+                InfoTray(expandedRow == "codec") {
                     codecs.forEach { c ->
                         Text(
                             "${c.codec.label}: ${if (c.supported) "Supported" else "Unavailable"}${if (c.supports10Bit) " · 10-bit" else ""}${c.note?.let { " — $it" } ?: ""}",
@@ -300,83 +329,72 @@ fun SettingsPage(
                         )
                     }
                 }
+                InsetDivider()
 
-                SettingsRow("Bitrate preset", vCfg.bitratePreset.label, hasChevron = true) { toggle("bitrate") }
-                ExpandedChoices(expandedRow == "bitrate") {
+                PickerRow("Bitrate preset", vCfg.bitratePreset.label, expandedRow == "bitrate") { toggle("bitrate") }
+                OptionTray(expandedRow == "bitrate") {
                     VideoBitratePreset.entries.forEach { preset ->
-                        ChoiceText(preset.label, vCfg.bitratePreset == preset, !uiState.busy) {
+                        ChoiceChip(preset.label, vCfg.bitratePreset == preset, !uiState.busy) {
                             controller.updateVideoConfig(vCfg.copy(bitratePreset = preset))
                             expandedRow = null
                         }
                     }
                 }
+                InsetDivider()
 
-                SettingsRow(
+                SettingsSwitchRow(
                     label = "Stabilization",
-                    value = when {
-                        !hasStab -> "Unavailable"
-                        vCfg.stabilization == StabilizationMode.OFF -> "Off"
-                        else -> "Standard"
-                    },
-                    valueColor = if (hasStab) Tokens.Accent else Tokens.Muted,
-                ) {
-                    if (hasStab && !uiState.busy) {
-                        val next = if (vCfg.stabilization == StabilizationMode.OFF) StabilizationMode.STANDARD else StabilizationMode.OFF
-                        controller.updateVideoConfig(vCfg.copy(stabilization = next))
-                    }
+                    subtitle = if (hasStab) "Electronic / optical video stabilization" else "Unavailable on this lens",
+                    checked = hasStab && vCfg.stabilization != StabilizationMode.OFF,
+                    enabled = hasStab && !uiState.busy,
+                ) { on ->
+                    controller.updateVideoConfig(
+                        vCfg.copy(stabilization = if (on) StabilizationMode.STANDARD else StabilizationMode.OFF)
+                    )
                 }
+                InsetDivider()
 
-                SettingsRow(
-                    label = "Color profile",
-                    value = when (colorProfile) {
+                PickerRow(
+                    "Color profile",
+                    when (colorProfile) {
                         ColorProfile.SDR_STANDARD -> "SDR"
                         ColorProfile.HDR_HLG10 -> "HLG10"
                         ColorProfile.FLAT_TONE_CURVE -> "Flat"
                     },
-                    hasChevron = supportedProfiles.size > 1,
+                    expandedRow == "color",
+                    enabled = supportedProfiles.size > 1,
                 ) { toggle("color") }
-                ExpandedChoices(expandedRow == "color") {
+                OptionTray(expandedRow == "color") {
                     supportedProfiles.forEach { p ->
-                        ChoiceText(p.label, colorProfile == p, !uiState.busy) {
+                        ChoiceChip(p.label, colorProfile == p, !uiState.busy) {
                             controller.setColorProfile(p)
                             expandedRow = null
                         }
                     }
                 }
+                InsetDivider()
 
-                SettingsRow("Mirror front video", if (vCfg.mirrorFrontCamera) "On" else "Off") {
-                    if (!uiState.busy) controller.updateVideoConfig(vCfg.copy(mirrorFrontCamera = !vCfg.mirrorFrontCamera))
+                SettingsSwitchRow(
+                    label = "Mirror front video",
+                    checked = vCfg.mirrorFrontCamera,
+                    enabled = !uiState.busy,
+                ) { on ->
+                    controller.updateVideoConfig(vCfg.copy(mirrorFrontCamera = on))
                 }
+                InsetDivider()
 
-                SettingsRow(
-                    label = "Open gate",
-                    value = if (openGate?.supported == true) "${openGate?.openGateVideoSizes?.firstOrNull()}" else "Unsupported",
-                    valueColor = if (openGate?.supported == true) Tokens.Accent else Tokens.Muted,
-                ) { toggle("opengate") }
-                ExpandedInfo(expandedRow == "opengate") {
-                    Text(
-                        openGate?.note ?: "Full-sensor video sizes: ${openGate?.openGateVideoSizes?.joinToString().orEmpty()}",
-                        color = Tokens.Muted, fontSize = 11.sp,
-                    )
-                }
-
-                SettingsRow(
-                    label = "Slow motion (Camera2)",
-                    value = if (highSpeed?.supported == true) "${highSpeed?.sizes?.size} sizes" else "Unsupported",
-                    valueColor = if (highSpeed?.supported == true) Tokens.Accent else Tokens.Muted,
-                ) { toggle("hs") }
-                ExpandedInfo(expandedRow == "hs") {
-                    Text(highSpeed?.note ?: "High-speed sizes detected.", color = Tokens.Muted, fontSize = 11.sp)
-                }
+                InfoRow("Open gate", if (openGate?.supported == true) "${openGate?.openGateVideoSizes?.firstOrNull()}" else "Unsupported")
+                InsetDivider()
+                InfoRow("Slow motion (Camera2)", if (highSpeed?.supported == true) "${highSpeed?.sizes?.size} sizes" else "Unsupported")
 
                 lastMeta?.let { meta ->
-                    SettingsRow(
-                        label = "Last recorded clip",
-                        value = "${meta.width}×${meta.height} · ${meta.fps?.let { "%.0f".format(it) } ?: "?"}fps",
-                        valueColor = if (lastDiffs.isEmpty()) Tokens.Good else Tokens.Warn,
-                        hasChevron = true,
+                    InsetDivider()
+                    PickerRow(
+                        "Last recorded clip",
+                        "${meta.width}×${meta.height} · ${meta.fps?.let { "%.0f".format(it) } ?: "?"}fps",
+                        expandedRow == "lastclip",
                     ) { toggle("lastclip") }
-                    ExpandedInfo(expandedRow == "lastclip") {
+                    InfoTray(expandedRow == "lastclip") {
                         Text(
                             "Actual: ${meta.width}×${meta.height}, ${meta.fps?.let { "%.2f".format(it) } ?: "?"} fps, ${meta.bitrateBps?.let { "%.1f Mbps".format(it / 1e6) } ?: "?"}, ${if (meta.isHdr) "HDR" else "SDR"}",
                             color = Color(0xFFD0D3D6), fontSize = 11.sp,
@@ -389,115 +407,117 @@ fun SettingsPage(
             }
 
             // ================= AUDIO =================
-            CollapsibleSection(
+            SettingsCategoryCard(
                 title = "Audio",
-                summary = if (vCfg.audioEnabled) "Enabled" else "Muted",
+                subtitle = "${if (vCfg.audioEnabled) "Audio On" else "Muted"} · ${if (headphones.connected) "Headphones" else "Speaker"}",
+                accent = Color(0xFF34C759),
+                icon = { ProAudioIcon(it, muted = !vCfg.audioEnabled, size = 16.dp) },
                 expanded = secAudio,
                 onToggle = { secAudio = !secAudio },
             ) {
-                SettingsRow("Record audio", if (vCfg.audioEnabled) "On" else "Off") {
-                    controller.updateVideoConfig(vCfg.copy(audioEnabled = !vCfg.audioEnabled))
+                SettingsSwitchRow(
+                    label = "Record audio",
+                    subtitle = "Include microphone track in videos",
+                    checked = vCfg.audioEnabled,
+                ) { on ->
+                    controller.updateVideoConfig(vCfg.copy(audioEnabled = on))
                 }
-                SettingsRow("Level meters (Video)", if (levelMetersEnabled) "On" else "Off") {
-                    onLevelMeters(!levelMetersEnabled)
-                }
-                SettingsRow(
-                    label = "Headphones",
-                    value = if (headphones.connected) headphones.outputType.name.replace("_", " ") else "Not connected",
-                    valueColor = if (headphones.connected) Tokens.Accent else Tokens.Muted,
-                    onClick = {},
+                InsetDivider()
+                SettingsSwitchRow(
+                    label = "Level meters (Video)",
+                    subtitle = "Show dual audio bars in Video mode",
+                    checked = levelMetersEnabled,
+                ) { onLevelMeters(it) }
+                InsetDivider()
+                InfoRow(
+                    "Headphones",
+                    if (headphones.connected) headphones.outputType.name.replace("_", " ") else "Not connected",
+                    valueColor = if (headphones.connected) Tokens.Good else Tokens.Muted,
                 )
-                SettingsRow(
-                    label = "Detected microphones",
-                    value = "${routing.availableDevices.size.coerceAtLeast(1)}",
-                    valueColor = Tokens.Muted,
-                    hasChevron = true,
-                ) { toggle("mics") }
-                ExpandedInfo(expandedRow == "mics") {
+                InsetDivider()
+                PickerRow("Detected microphones", "${routing.availableDevices.size.coerceAtLeast(1)}", expandedRow == "mics") {
+                    toggle("mics")
+                }
+                InfoTray(expandedRow == "mics") {
                     routing.availableDevices.forEach { d ->
                         Text("• ${d.name} (${d.type})", color = Color(0xFFD0D3D6), fontSize = 11.sp)
                     }
                     Text(
                         "CameraX Recorder manages microphone routing, manual gain, and wind noise suppression internally. Live mute/unmute is available while recording.",
-                        color = Tokens.Muted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 6.dp),
+                        color = Tokens.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp),
                     )
                 }
             }
 
             // ================= MONITORING & COLOR =================
-            CollapsibleSection(
+            SettingsCategoryCard(
                 title = "Monitoring and color",
-                summary = activeLutName ?: guide.label,
+                subtitle = activeLutName ?: guide.label,
+                accent = Color(0xFFBF5AF2),
+                icon = { ProPaletteIcon(it, size = 16.dp) },
                 expanded = secMonitoring,
                 onToggle = { secMonitoring = !secMonitoring },
             ) {
-                SettingsRow("Grid", guide.label, hasChevron = true) { toggle("grid") }
-                ExpandedChoices(expandedRow == "grid") {
+                PickerRow("Grid & guides", guide.label, expandedRow == "grid") { toggle("grid") }
+                OptionTray(expandedRow == "grid") {
                     CompositionGuide.entries.forEach { g ->
-                        ChoiceText(g.label, guide == g) {
+                        ChoiceChip(g.label, guide == g) {
                             onGuide(g)
                             expandedRow = null
                         }
                     }
                 }
-
-                SettingsRow(
-                    label = "Zebra and peaking",
-                    value = buildString {
-                        if (monitorConfig.zebraEnabled) append("$zebraPct%") else append("Off")
-                        if (monitorConfig.focusPeakingEnabled) append(" · Peak")
-                    },
-                    hasChevron = true,
+                InsetDivider()
+                PickerRow(
+                    "Zebra threshold",
+                    if (monitorConfig.zebraEnabled) "$zebraPct%" else "Off",
+                    expandedRow == "zebra",
                 ) { toggle("zebra") }
-                ExpandedInfo(expandedRow == "zebra") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChoiceText(if (monitorConfig.zebraEnabled) "Zebra On" else "Zebra Off", monitorConfig.zebraEnabled) {
-                            onUpdateMonitoring(monitorConfig.copy(zebraEnabled = !monitorConfig.zebraEnabled))
-                        }
-                        ChoiceText(if (monitorConfig.focusPeakingEnabled) "Peaking On" else "Peaking Off", monitorConfig.focusPeakingEnabled) {
-                            onUpdateMonitoring(monitorConfig.copy(focusPeakingEnabled = !monitorConfig.focusPeakingEnabled))
-                        }
+                OptionTray(expandedRow == "zebra") {
+                    ChoiceChip("Off", !monitorConfig.zebraEnabled) {
+                        onUpdateMonitoring(monitorConfig.copy(zebraEnabled = false))
                     }
-                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(85 to 217, 90 to 230, 95 to 242, 100 to 254).forEach { (pct, thresh) ->
-                            ChoiceText("$pct%", monitorConfig.zebraThreshold == thresh) {
-                                onUpdateMonitoring(monitorConfig.copy(zebraEnabled = true, zebraThreshold = thresh))
-                            }
+                    listOf(85 to 217, 90 to 230, 95 to 242, 100 to 254).forEach { (pct, thresh) ->
+                        ChoiceChip("$pct%", monitorConfig.zebraEnabled && monitorConfig.zebraThreshold == thresh) {
+                            onUpdateMonitoring(monitorConfig.copy(zebraEnabled = true, zebraThreshold = thresh))
                         }
                     }
                 }
+                InsetDivider()
+                SettingsSwitchRow("Focus peaking", checked = monitorConfig.focusPeakingEnabled) {
+                    onUpdateMonitoring(monitorConfig.copy(focusPeakingEnabled = it))
+                }
+                InsetDivider()
+                SettingsSwitchRow("Histogram", checked = monitorConfig.histogramEnabled) {
+                    onUpdateMonitoring(monitorConfig.copy(histogramEnabled = it))
+                }
+                InsetDivider()
+                SettingsSwitchRow("Waveform", checked = monitorConfig.waveformEnabled) {
+                    onUpdateMonitoring(monitorConfig.copy(waveformEnabled = it))
+                }
+                InsetDivider()
+                SettingsSwitchRow("RGB parade", checked = paradeEnabled) {
+                    onScopes(it, vectorscopeEnabled)
+                }
+                InsetDivider()
+                SettingsSwitchRow("Vectorscope", checked = vectorscopeEnabled) {
+                    onScopes(paradeEnabled, it)
+                }
+                InsetDivider()
+                SettingsSwitchRow("False color", checked = monitorConfig.falseColorEnabled) {
+                    onUpdateMonitoring(monitorConfig.copy(falseColorEnabled = it))
+                }
+                InsetDivider()
+                SettingsSwitchRow("Horizon level", checked = levelEnabled) { onLevel(it) }
+                InsetDivider()
 
-                SettingsRow("Histogram", if (monitorConfig.histogramEnabled) "On" else "Off") {
-                    onUpdateMonitoring(monitorConfig.copy(histogramEnabled = !monitorConfig.histogramEnabled))
-                }
-                SettingsRow("Waveform", if (monitorConfig.waveformEnabled) "On" else "Off") {
-                    onUpdateMonitoring(monitorConfig.copy(waveformEnabled = !monitorConfig.waveformEnabled))
-                }
-                SettingsRow("RGB parade", if (paradeEnabled) "On" else "Off") {
-                    onScopes(!paradeEnabled, vectorscopeEnabled)
-                }
-                SettingsRow("Vectorscope", if (vectorscopeEnabled) "On" else "Off") {
-                    onScopes(paradeEnabled, !vectorscopeEnabled)
-                }
-                SettingsRow("False color", if (monitorConfig.falseColorEnabled) "On" else "Off") {
-                    onUpdateMonitoring(monitorConfig.copy(falseColorEnabled = !monitorConfig.falseColorEnabled))
-                }
-                SettingsRow("Level indicator", if (levelEnabled) "On" else "Off") {
-                    onLevel(!levelEnabled)
-                }
-
-                // Synced 3D LUT manager with starter pack + delete button for custom LUTs
-                SettingsRow("LUT preview", activeLutName ?: "Off", hasChevron = true) { toggle("lut") }
-                ExpandedInfo(expandedRow == "lut") {
+                PickerRow("3D LUT library", activeLutName ?: "Off", expandedRow == "lut") { toggle("lut") }
+                InfoTray(expandedRow == "lut") {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChoiceText("Import .cube", false) { importLut.launch(arrayOf("*/*")) }
-                        ChoiceText("Off", activeLutFile == null) {
-                            controller.setLut(null, null)
-                        }
+                        ChoiceChip("Import .cube", false) { importLut.launch(arrayOf("*/*")) }
+                        ChoiceChip("Off", activeLutFile == null) { controller.setLut(null, null) }
                         if (activeLutFile != null) {
-                            ChoiceText(if (bakeIntoVideo) "Bake: On" else "Preview only", bakeIntoVideo) {
+                            ChoiceChip(if (bakeIntoVideo) "Bake: On" else "Preview only", bakeIntoVideo) {
                                 val nextBake = !bakeIntoVideo
                                 val file = activeLutFile!!
                                 val loaded = controller.lutLibrary.loadSaved(file)
@@ -507,7 +527,7 @@ fun SettingsPage(
                             }
                             val entry = lutEntries.firstOrNull { it.fileName == activeLutFile }
                             if (entry != null && !entry.isBuiltIn) {
-                                ChoiceText("Delete", false, color = Tokens.Record) {
+                                ChoiceChip("Delete", false, accent = Tokens.Record) {
                                     if (controller.lutLibrary.deleteSaved(entry.fileName)) {
                                         controller.setLut(null, null)
                                         lutEntries = controller.lutLibrary.listEntries()
@@ -518,9 +538,9 @@ fun SettingsPage(
                         }
                     }
                     if (lutEntries.isNotEmpty()) {
-                        Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             lutEntries.forEach { entry ->
-                                ChoiceText(entry.title, activeLutFile == entry.fileName) {
+                                ChoiceChip(entry.title, activeLutFile == entry.fileName) {
                                     when (val res = controller.lutLibrary.loadSaved(entry.fileName)) {
                                         is LutParseResult.Success -> {
                                             controller.setLut(res.lut.copy(bakeIntoRecording = bakeIntoVideo), entry.fileName)
@@ -532,53 +552,58 @@ fun SettingsPage(
                             }
                         }
                     }
-                    lutStatus?.let { Text(it, color = Tokens.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp)) }
+                    lutStatus?.let { Text(it, color = Tokens.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)) }
                 }
             }
 
-            // ================= PHOTO AND STORAGE =================
-            CollapsibleSection(
+            // ================= PHOTO & STORAGE =================
+            SettingsCategoryCard(
                 title = "Photo and storage",
-                summary = "${pCfg.aspectRatio.label} · ${pCfg.format.label}",
+                subtitle = "${pCfg.aspectRatio.label} · ${pCfg.format.label} · ${photoHdrMode.label}",
+                accent = Color(0xFFFF9F0A),
+                icon = { ProPhotoIcon(it, size = 16.dp) },
                 expanded = secPhoto,
                 onToggle = { secPhoto = !secPhoto },
             ) {
-                SettingsRow("Aspect ratio", pCfg.aspectRatio.label, hasChevron = true) { toggle("aspect") }
-                ExpandedChoices(expandedRow == "aspect") {
+                PickerRow("Aspect ratio", pCfg.aspectRatio.label, expandedRow == "aspect") { toggle("aspect") }
+                OptionTray(expandedRow == "aspect") {
                     PhotoAspectRatio.entries.forEach { ar ->
-                        ChoiceText(ar.label, pCfg.aspectRatio == ar, !uiState.busy) {
+                        ChoiceChip(ar.label, pCfg.aspectRatio == ar, !uiState.busy) {
                             controller.updatePhotoConfig(pCfg.copy(aspectRatio = ar))
                             expandedRow = null
                         }
                     }
                 }
+                InsetDivider()
 
-                SettingsRow("Self-timer", pCfg.timer.label, hasChevron = true) { toggle("timer") }
-                ExpandedChoices(expandedRow == "timer") {
+                PickerRow("Self-timer", pCfg.timer.label, expandedRow == "timer") { toggle("timer") }
+                OptionTray(expandedRow == "timer") {
                     PhotoTimer.entries.forEach { t ->
-                        ChoiceText(t.label, pCfg.timer == t, !uiState.busy) {
+                        ChoiceChip(t.label, pCfg.timer == t, !uiState.busy) {
                             controller.updatePhotoConfig(pCfg.copy(timer = t))
                             expandedRow = null
                         }
                     }
                 }
+                InsetDivider()
 
-                SettingsRow("Burst count", "${pCfg.burst.count}x", hasChevron = true) { toggle("burst") }
-                ExpandedChoices(expandedRow == "burst") {
+                PickerRow("Burst count", "${pCfg.burst.count}x", expandedRow == "burst") { toggle("burst") }
+                OptionTray(expandedRow == "burst") {
                     listOf(1, 3, 5, 10).forEach { count ->
-                        ChoiceText("${count}x", pCfg.burst.count == count, !uiState.busy) {
+                        ChoiceChip("${count}x", pCfg.burst.count == count, !uiState.busy) {
                             controller.updatePhotoConfig(pCfg.copy(burst = pCfg.burst.copy(count = count)))
                             expandedRow = null
                         }
                     }
                 }
+                InsetDivider()
 
                 val supportedPhotoHdr = remember(lensCaps) { PhotoHdrMode.supportedModes(lensCaps) }
-                SettingsRow("Photo HDR", photoHdrMode.label, hasChevron = true) { toggle("photohdr") }
-                ExpandedInfo(expandedRow == "photohdr") {
+                PickerRow("Photo HDR", photoHdrMode.label, expandedRow == "photohdr") { toggle("photohdr") }
+                InfoTray(expandedRow == "photohdr") {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         supportedPhotoHdr.forEach { mode ->
-                            ChoiceText(mode.label, photoHdrMode == mode, !uiState.busy) {
+                            ChoiceChip(mode.label, photoHdrMode == mode, !uiState.busy) {
                                 controller.setPhotoHdrMode(mode)
                                 expandedRow = null
                             }
@@ -589,102 +614,17 @@ fun SettingsPage(
                         color = Tokens.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp),
                     )
                 }
-
-                val faceCfg by controller.faceTrackingConfig.collectAsState()
-                val nrMode by controller.manualControls.noiseReductionMode.collectAsState()
-                val edgeMode by controller.manualControls.edgeMode.collectAsState()
-                val enhancePreset by controller.enhancePreset.collectAsState()
-                val enhanceCfg by controller.enhanceConfig.collectAsState()
-                val availableNr = remember(lensCaps) {
-                    buildList {
-                        add(NoiseReductionSetting.AUTO)
-                        addAll(lensCaps?.noiseReductionModes.orEmpty().sortedBy { it.ordinal })
-                    }
-                }
-                val availableEdge = remember(lensCaps) {
-                    buildList {
-                        add(EdgeModeSetting.AUTO)
-                        addAll(lensCaps?.edgeModes.orEmpty().sortedBy { it.ordinal })
-                    }
-                }
-                val hasFullFace = lensCaps?.faceDetectModes?.contains(FaceDetectMode.FULL) == true
-                val hasAnyFace = (lensCaps?.maxFaceCount ?: 0) > 0 &&
-                    (lensCaps?.faceDetectModes?.any { it != FaceDetectMode.OFF } == true)
-
-                SettingsRow(
-                    label = "Face & eye detection",
-                    value = when {
-                        !hasAnyFace -> "Unavailable"
-                        faceCfg.enabled && hasFullFace -> "Eyes (${lensCaps?.maxFaceCount})"
-                        faceCfg.enabled -> "Faces (${lensCaps?.maxFaceCount})"
-                        else -> "Off"
-                    },
-                    valueColor = if (hasAnyFace) Tokens.Accent else Tokens.Muted,
-                    hasChevron = hasAnyFace,
-                ) { if (hasAnyFace) toggle("face") }
-                ExpandedInfo(expandedRow == "face") {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChoiceText(if (faceCfg.enabled) "Tracking On" else "Tracking Off", faceCfg.enabled) {
-                            controller.setFaceTrackingConfig(faceCfg.copy(enabled = !faceCfg.enabled))
-                        }
-                        ChoiceText(if (faceCfg.eyeAfEnabled) "Eye AF On" else "Eye AF Off", faceCfg.eyeAfEnabled, enabled = faceCfg.enabled) {
-                            controller.setFaceTrackingConfig(faceCfg.copy(eyeAfEnabled = !faceCfg.eyeAfEnabled))
-                        }
-                        ChoiceText(if (faceCfg.linkBlurToFace) "Blur Lock On" else "Blur Lock Off", faceCfg.linkBlurToFace, enabled = faceCfg.enabled) {
-                            controller.setFaceTrackingConfig(faceCfg.copy(linkBlurToFace = !faceCfg.linkBlurToFace))
-                        }
-                    }
-                }
-
-                SettingsRow("ISP noise reduction", nrMode.label, hasChevron = availableNr.size > 1) {
-                    if (availableNr.size > 1) toggle("nr")
-                }
-                ExpandedChoices(expandedRow == "nr") {
-                    availableNr.forEach { m ->
-                        ChoiceText(m.label, nrMode == m) {
-                            controller.manualControls.setNoiseReductionMode(m)
-                            expandedRow = null
-                        }
-                    }
-                }
-
-                SettingsRow("ISP sharpening (edge)", edgeMode.label, hasChevron = availableEdge.size > 1) {
-                    if (availableEdge.size > 1) toggle("edge")
-                }
-                ExpandedChoices(expandedRow == "edge") {
-                    availableEdge.forEach { m ->
-                        ChoiceText(m.label, edgeMode == m) {
-                            controller.manualControls.setEdgeMode(m)
-                            expandedRow = null
-                        }
-                    }
-                }
-
-                SettingsRow("After-capture enhance", if (enhanceCfg.isActive) enhancePreset.label else "Off", hasChevron = true) {
-                    toggle("enhance")
-                }
-                ExpandedInfo(expandedRow == "enhance") {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        EnhancePreset.entries.forEach { p ->
-                            ChoiceText(p.label, enhancePreset == p) { controller.setEnhancePreset(p) }
-                        }
-                    }
-                    SliderSetting("Denoise", enhanceCfg.denoise) { controller.setEnhanceConfig(enhanceCfg.copy(denoise = it)) }
-                    SliderSetting("Sharpen", enhanceCfg.sharpen) { controller.setEnhanceConfig(enhanceCfg.copy(sharpen = it)) }
-                    SliderSetting("Clarity", enhanceCfg.clarity) { controller.setEnhanceConfig(enhanceCfg.copy(clarity = it)) }
-                    SliderSetting("Contrast (Live GPU)", enhanceCfg.contrast) { controller.setEnhanceConfig(enhanceCfg.copy(contrast = it)) }
-                    SliderSetting("Vibrance (Live GPU)", enhanceCfg.vibrance) { controller.setEnhanceConfig(enhanceCfg.copy(vibrance = it)) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChoiceText(if (enhanceCfg.microToneBalance) "Tone Balance On" else "Tone Balance Off", enhanceCfg.microToneBalance) {
-                            controller.setEnhanceConfig(enhanceCfg.copy(microToneBalance = !enhanceCfg.microToneBalance))
-                        }
-                        ChoiceText(if (enhanceCfg.faceAware) "Face-Aware On" else "Face-Aware Off", enhanceCfg.faceAware) {
-                            controller.setEnhanceConfig(enhanceCfg.copy(faceAware = !enhanceCfg.faceAware))
-                        }
-                    }
-                }
+                InsetDivider()
 
                 val stackEnabled by controller.multiFrameStackEnabled.collectAsState()
+                SettingsSwitchRow(
+                    label = "Multi-frame stack (3x)",
+                    subtitle = if (pCfg.format == PhotoFormat.JPEG) "Cleaner shadows via 3-shot merge" else "Available in JPEG mode only",
+                    checked = stackEnabled && pCfg.format == PhotoFormat.JPEG,
+                    enabled = !uiState.busy && pCfg.format == PhotoFormat.JPEG,
+                ) { controller.setMultiFrameStackEnabled(it) }
+                InsetDivider()
+
                 val supportedFormats = remember(lensCaps) {
                     buildList {
                         add(PhotoFormat.JPEG)
@@ -692,149 +632,190 @@ fun SettingsPage(
                         if (lensCaps?.raw?.supportsRawPlusJpeg == true) add(PhotoFormat.RAW_PLUS_JPEG)
                     }
                 }
-
-                SettingsRow(
-                    label = "Multi-frame stack",
-                    value = if (stackEnabled) "3-Frame Stack" else "Off",
-                    valueColor = if (pCfg.format == PhotoFormat.JPEG) Tokens.Accent else Tokens.Muted,
-                ) {
-                    if (!uiState.busy && pCfg.format == PhotoFormat.JPEG) {
-                        controller.setMultiFrameStackEnabled(!stackEnabled)
-                    }
+                PickerRow("Capture format (RAW)", pCfg.format.label, expandedRow == "raw", enabled = supportedFormats.size > 1) {
+                    toggle("raw")
                 }
-
-                SettingsRow(
-                    label = "RAW / DNG",
-                    value = when {
-                        pCfg.format != PhotoFormat.JPEG -> pCfg.format.label
-                        lensCaps?.raw?.supportsRawPlusJpeg == true -> "RAW+JPEG ready"
-                        lensCaps?.raw?.supported == true -> "DNG ready"
-                        else -> "Unavailable"
-                    },
-                    valueColor = if (lensCaps?.raw?.supported == true) Tokens.Accent else Tokens.Muted,
-                    hasChevron = supportedFormats.size > 1,
-                ) { toggle("raw") }
-                ExpandedInfo(expandedRow == "raw") {
-                    if (supportedFormats.size > 1) {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            supportedFormats.forEach { fmt ->
-                                ChoiceText(fmt.label, pCfg.format == fmt, enabled = !uiState.busy) {
-                                    controller.updatePhotoConfig(pCfg.copy(format = fmt))
-                                    expandedRow = null
-                                }
-                            }
+                OptionTray(expandedRow == "raw") {
+                    supportedFormats.forEach { fmt ->
+                        ChoiceChip(fmt.label, pCfg.format == fmt, enabled = !uiState.busy) {
+                            controller.updatePhotoConfig(pCfg.copy(format = fmt))
+                            expandedRow = null
                         }
                     }
-                    Text(lensCaps?.raw?.note ?: "CameraX 1.5 RAW/DNG requires sensor RAW capability.", color = Tokens.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
                 }
+                InsetDivider()
 
-                SettingsRow("Mirror front photo", if (pCfg.mirrorFrontCamera) "On" else "Off") {
-                    if (!uiState.busy) controller.updatePhotoConfig(pCfg.copy(mirrorFrontCamera = !pCfg.mirrorFrontCamera))
+                val faceCfg by controller.faceTrackingConfig.collectAsState()
+                val hasAnyFace = (lensCaps?.maxFaceCount ?: 0) > 0 &&
+                    (lensCaps?.faceDetectModes?.any { it != FaceDetectMode.OFF } == true)
+                SettingsSwitchRow(
+                    label = "Face & eye tracking",
+                    subtitle = if (hasAnyFace) "Auto-tracks eyes & portrait blur" else "Unavailable on this lens",
+                    checked = faceCfg.enabled && hasAnyFace,
+                    enabled = hasAnyFace,
+                ) { on ->
+                    controller.setFaceTrackingConfig(faceCfg.copy(enabled = on, eyeAfEnabled = if (on) true else faceCfg.eyeAfEnabled))
                 }
+                InsetDivider()
 
-                SettingsRow(
-                    label = "File name",
-                    value = if (useSlateNaming) "Slate (${slate.reel}_S${slate.scene}_T%02d)".format(slate.take) else "Date and time",
-                    hasChevron = true,
+                val nrMode by controller.manualControls.noiseReductionMode.collectAsState()
+                val edgeMode by controller.manualControls.edgeMode.collectAsState()
+                val availableNr = remember(lensCaps) { listOf(NoiseReductionSetting.AUTO) + lensCaps?.noiseReductionModes.orEmpty().sortedBy { it.ordinal } }
+                val availableEdge = remember(lensCaps) { listOf(EdgeModeSetting.AUTO) + lensCaps?.edgeModes.orEmpty().sortedBy { it.ordinal } }
+                PickerRow("ISP noise reduction", nrMode.label, expandedRow == "nr", enabled = availableNr.size > 1) { toggle("nr") }
+                OptionTray(expandedRow == "nr") {
+                    availableNr.forEach { m ->
+                        ChoiceChip(m.label, nrMode == m) {
+                            controller.manualControls.setNoiseReductionMode(m)
+                            expandedRow = null
+                        }
+                    }
+                }
+                InsetDivider()
+                PickerRow("ISP sharpening (edge)", edgeMode.label, expandedRow == "edge", enabled = availableEdge.size > 1) { toggle("edge") }
+                OptionTray(expandedRow == "edge") {
+                    availableEdge.forEach { m ->
+                        ChoiceChip(m.label, edgeMode == m) {
+                            controller.manualControls.setEdgeMode(m)
+                            expandedRow = null
+                        }
+                    }
+                }
+                InsetDivider()
+
+                val enhancePreset by controller.enhancePreset.collectAsState()
+                val enhanceCfg by controller.enhanceConfig.collectAsState()
+                PickerRow("Color & enhance", if (enhanceCfg.isActive) enhancePreset.label else "Off", expandedRow == "enhance") {
+                    toggle("enhance")
+                }
+                InfoTray(expandedRow == "enhance") {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EnhancePreset.entries.forEach { p ->
+                            ChoiceChip(p.label, enhancePreset == p) { controller.setEnhancePreset(p) }
+                        }
+                    }
+                    SliderSetting("Contrast (Live GPU)", enhanceCfg.contrast) { controller.setEnhanceConfig(enhanceCfg.copy(contrast = it)) }
+                    SliderSetting("Vibrance (Live GPU)", enhanceCfg.vibrance) { controller.setEnhanceConfig(enhanceCfg.copy(vibrance = it)) }
+                    SliderSetting("Denoise", enhanceCfg.denoise) { controller.setEnhanceConfig(enhanceCfg.copy(denoise = it)) }
+                    SliderSetting("Sharpen", enhanceCfg.sharpen) { controller.setEnhanceConfig(enhanceCfg.copy(sharpen = it)) }
+                    SliderSetting("Clarity", enhanceCfg.clarity) { controller.setEnhanceConfig(enhanceCfg.copy(clarity = it)) }
+                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChoiceChip("Tone Balance", enhanceCfg.microToneBalance) {
+                            controller.setEnhanceConfig(enhanceCfg.copy(microToneBalance = !enhanceCfg.microToneBalance))
+                        }
+                        ChoiceChip("Face-Aware", enhanceCfg.faceAware) {
+                            controller.setEnhanceConfig(enhanceCfg.copy(faceAware = !enhanceCfg.faceAware))
+                        }
+                    }
+                }
+                InsetDivider()
+
+                SettingsSwitchRow("Mirror front photo", checked = pCfg.mirrorFrontCamera, enabled = !uiState.busy) {
+                    controller.updatePhotoConfig(pCfg.copy(mirrorFrontCamera = it))
+                }
+                InsetDivider()
+
+                PickerRow(
+                    "File naming",
+                    if (useSlateNaming) "Slate" else "Date & time",
+                    expandedRow == "filename",
                 ) { toggle("filename") }
-                ExpandedInfo(expandedRow == "filename") {
+                InfoTray(expandedRow == "filename") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChoiceText("Date and time", !useSlateNaming) { onUseSlateNaming(false) }
-                        ChoiceText("Slate naming", useSlateNaming) { onUseSlateNaming(true) }
-                        ChoiceText("Take +1", false) { controller.incrementTake() }
+                        ChoiceChip("Date & time", !useSlateNaming) { onUseSlateNaming(false) }
+                        ChoiceChip("Slate naming", useSlateNaming) { onUseSlateNaming(true) }
+                        ChoiceChip("Take +1", false) { controller.incrementTake() }
                     }
-                    Text("Current slate: ${slate.project}_${slate.reel}_S${slate.scene}_T%03d".format(slate.take), color = Tokens.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                    Text("Current: ${slate.project}_${slate.reel}_S${slate.scene}_T%03d".format(slate.take), color = Tokens.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
                 }
-
-                SettingsRow(
-                    label = "Storage",
-                    value = volumes.firstOrNull()?.freeBytes?.let { "%.1f GB free".format(it / 1e9) } ?: "Unknown",
-                    hasChevron = true,
-                ) { toggle("storage") }
-                ExpandedInfo(expandedRow == "storage") {
-                    volumes.forEach { v ->
-                        Text("${v.label}: ${v.freeBytes?.let { "%.1f GB free".format(it / 1e9) } ?: "?"}${if (v.isRemovable) " (Removable)" else ""}", color = Color(0xFFD0D3D6), fontSize = 11.sp)
-                    }
-                }
+                InsetDivider()
+                InfoRow("Storage free", volumes.firstOrNull()?.freeBytes?.let { "%.1f GB".format(it / 1e9) } ?: "Unknown")
             }
 
             // ================= WORKFLOW & CONTROLS =================
-            CollapsibleSection(
+            SettingsCategoryCard(
                 title = "Workflow and controls",
-                summary = if (simpleHud) "Simple HUD" else "Pro HUD",
+                subtitle = "${if (simpleHud) "Simple" else "Pro"} HUD · Haptics ${if (hapticsEnabled) "On" else "Off"}",
+                accent = Color(0xFF64D2FF),
+                icon = { ProToolsIcon(it, size = 16.dp) },
                 expanded = secWorkflow,
                 onToggle = { secWorkflow = !secWorkflow },
             ) {
-                SettingsRow("HUD mode", if (simpleHud) "Simple (Auto)" else "Pro (Full)") {
-                    controller.setSimpleHud(!simpleHud)
-                }
-                SettingsRow("Haptic feedback", if (hapticsEnabled) "On" else "Off") {
-                    controller.setHapticsEnabled(!hapticsEnabled)
-                }
-                SettingsRow("Orientation lock", oriLock.label, hasChevron = true) { toggle("ori") }
-                ExpandedChoices(expandedRow == "ori") {
+                SettingsSwitchRow(
+                    label = "Simple HUD mode",
+                    subtitle = "Hide manual Shutter / ISO / WB & audio meters",
+                    checked = simpleHud,
+                ) { controller.setSimpleHud(it) }
+                InsetDivider()
+                SettingsSwitchRow(
+                    label = "Haptic feedback",
+                    subtitle = "Subtle taps on shutter, toggles & focus lock",
+                    checked = hapticsEnabled,
+                ) { controller.setHapticsEnabled(it) }
+                InsetDivider()
+                PickerRow("Orientation lock", oriLock.label, expandedRow == "ori") { toggle("ori") }
+                OptionTray(expandedRow == "ori") {
                     OrientationLockMode.entries.forEach { m ->
-                        ChoiceText(m.label, oriLock == m) {
+                        ChoiceChip(m.label, oriLock == m) {
                             controller.setOrientationLock(m)
                             expandedRow = null
                         }
                     }
                 }
-
-                SettingsRow(
-                    label = "Volume buttons",
-                    value = volAction.name.lowercase().replace("_", " ").replaceFirstChar { it.uppercase() },
-                    hasChevron = true,
+                InsetDivider()
+                PickerRow(
+                    "Volume buttons",
+                    volAction.name.lowercase().replace("_", " ").replaceFirstChar { it.uppercase() },
+                    expandedRow == "vol",
                 ) { toggle("vol") }
-                ExpandedChoices(expandedRow == "vol") {
+                OptionTray(expandedRow == "vol") {
                     VolumeButtonAction.entries.forEach { a ->
-                        ChoiceText(a.name.lowercase().replace("_", " ").replaceFirstChar { it.uppercase() }, volAction == a) {
+                        ChoiceChip(a.name.lowercase().replace("_", " ").replaceFirstChar { it.uppercase() }, volAction == a) {
                             controller.setVolumeButtonAction(a)
                             expandedRow = null
                         }
                     }
                 }
-
-                SettingsRow("Timecode", "${tcRate.label} · ${if (tcMode == TimecodeMode.FREE_RUN) "Free" else "Rec"}", hasChevron = true) {
+                InsetDivider()
+                PickerRow("Timecode", "${tcRate.label} · ${if (tcMode == TimecodeMode.FREE_RUN) "Free" else "Rec"}", expandedRow == "tc") {
                     toggle("tc")
                 }
-                ExpandedInfo(expandedRow == "tc") {
+                InfoTray(expandedRow == "tc") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChoiceText("Record run", tcMode == TimecodeMode.RECORD_RUN) {
+                        ChoiceChip("Record run", tcMode == TimecodeMode.RECORD_RUN) {
                             tcMode = TimecodeMode.RECORD_RUN
                             controller.timecodeGenerator.mode = tcMode
                         }
-                        ChoiceText("Free run", tcMode == TimecodeMode.FREE_RUN) {
+                        ChoiceChip("Free run", tcMode == TimecodeMode.FREE_RUN) {
                             tcMode = TimecodeMode.FREE_RUN
                             controller.timecodeGenerator.mode = tcMode
                         }
                     }
                     Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TimecodeRate.entries.forEach { rate ->
-                            ChoiceText(rate.label, tcRate == rate) {
+                            ChoiceChip(rate.label, tcRate == rate) {
                                 tcRate = rate
                                 controller.timecodeGenerator.rate = rate
                             }
                         }
                     }
                 }
-
-                // Atomic shooting presets (single camera rebind!) + delete button for custom presets
-                SettingsRow("Shooting presets", "${(RecordingPresets.defaults + savedProfiles).size} saved", hasChevron = true) {
+                InsetDivider()
+                PickerRow("Shooting presets", "${(RecordingPresets.defaults + savedProfiles).size} saved", expandedRow == "presets") {
                     toggle("presets")
                 }
-                ExpandedInfo(expandedRow == "presets") {
+                InfoTray(expandedRow == "presets") {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RecordingPresets.defaults.forEach { p ->
-                            ChoiceText(p.name, false) { controller.applyProfile(p) }
+                            ChoiceChip(p.name, false) { controller.applyProfile(p) }
                         }
                     }
                     if (savedProfiles.isNotEmpty()) {
                         Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             savedProfiles.forEach { p ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    ChoiceText(p.name, false) { controller.applyProfile(p) }
-                                    ChoiceText("×", false, color = Tokens.Record) {
+                                    ChoiceChip(p.name, false) { controller.applyProfile(p) }
+                                    ChoiceChip("×", false, accent = Tokens.Record) {
                                         controller.profileRepository.delete(p.name)
                                         savedProfiles.removeAll { it.name == p.name }
                                     }
@@ -842,8 +823,8 @@ fun SettingsPage(
                             }
                         }
                     }
-                    Row(Modifier.padding(top = 6.dp)) {
-                        ChoiceText("Save current as preset", false) {
+                    Row(Modifier.padding(top = 8.dp)) {
+                        ChoiceChip("Save current as preset", false) {
                             val name = "Custom ${savedProfiles.size + 1}"
                             val profile = CameraProfile(name, uiState.mode, vCfg, pCfg, colorProfile, guide)
                             controller.profileRepository.save(profile)
@@ -851,21 +832,13 @@ fun SettingsPage(
                         }
                     }
                 }
-
-                SettingsRow(
-                    label = "External HDMI display",
-                    value = if (displays.isEmpty()) "None" else displays.first().name,
-                    valueColor = if (displays.isEmpty()) Tokens.Muted else Tokens.Accent,
-                    onClick = {},
-                )
-
-                SettingsRow(
-                    label = "LAN remote control",
-                    value = if (remoteRunning) "On (:${LanRemoteServer.DEFAULT_PORT})" else "Off",
-                    valueColor = if (remoteRunning) Tokens.Good else Tokens.Muted,
-                    hasChevron = true,
-                ) { toggle("remote") }
-                ExpandedInfo(expandedRow == "remote") {
+                InsetDivider()
+                InfoRow("External HDMI display", if (displays.isEmpty()) "None" else displays.first().name)
+                InsetDivider()
+                PickerRow("LAN remote control", if (remoteRunning) "On" else "Off", expandedRow == "remote") {
+                    toggle("remote")
+                }
+                InfoTray(expandedRow == "remote") {
                     val ip = remember(remoteRunning) { controller.getLocalIpAddress() ?: "No LAN IP" }
                     OutlinedTextField(
                         value = remoteToken,
@@ -876,61 +849,63 @@ fun SettingsPage(
                         textStyle = LocalTextStyle.current.copy(fontSize = 13.sp, color = Color.White),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = Tokens.Accent,
-                            unfocusedBorderColor = DividerColor,
+                            unfocusedBorderColor = SettingsCardBorder,
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
                         ),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ChoiceText(if (remoteRunning) "Stop server" else "Start server", remoteRunning) {
-                            if (remoteRunning) {
-                                controller.stopRemoteServer()
-                                remoteRunning = false
-                                remoteStatus = "Stopped"
-                            } else {
-                                val res = controller.startRemoteServer(remoteToken)
-                                remoteRunning = res.isSuccess
-                                remoteStatus = if (res.isSuccess) "$ip:${LanRemoteServer.DEFAULT_PORT} · Token $remoteToken" else res.exceptionOrNull()?.message
-                            }
+                    ChoiceChip(if (remoteRunning) "Stop server" else "Start server", remoteRunning) {
+                        if (remoteRunning) {
+                            controller.stopRemoteServer()
+                            remoteRunning = false
+                            remoteStatus = "Stopped"
+                        } else {
+                            val res = controller.startRemoteServer(remoteToken)
+                            remoteRunning = res.isSuccess
+                            remoteStatus = if (res.isSuccess) "$ip:${LanRemoteServer.DEFAULT_PORT} · Token $remoteToken" else res.exceptionOrNull()?.message
                         }
                     }
-                    remoteStatus?.let { Text(it, color = Tokens.Accent, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp)) }
+                    remoteStatus?.let { Text(it, color = Tokens.Accent, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)) }
                 }
             }
 
             // ================= DIAGNOSTICS =================
-            CollapsibleSection(
+            SettingsCategoryCard(
                 title = "System and diagnostics",
-                summary = "$thermal · ${battery.percent ?: "?"}%",
+                subtitle = "$thermal · ${battery.percent ?: "?"}%${if (battery.charging) " charging" else ""}",
+                accent = Color(0xFF8E8E93),
+                icon = { ProDiagIcon(it, size = 16.dp) },
                 expanded = secDiagnostics,
                 onToggle = { secDiagnostics = !secDiagnostics },
             ) {
-                SettingsRow(
-                    label = "Thermal / Battery",
-                    value = "$thermal · ${battery.percent ?: "?"}%${if (battery.charging) " +" else ""}",
+                InfoRow(
+                    "Thermal / Battery",
+                    "$thermal · ${battery.percent ?: "?"}%${if (battery.charging) " +" else ""}",
                     valueColor = if (thermal == ThermalLevel.SEVERE || thermal == ThermalLevel.CRITICAL) Tokens.Record else Tokens.Muted,
-                    onClick = {},
                 )
-                SettingsRow("Hardware diagnostics", if (showDiagnostics) "Hide" else "Show", hasChevron = true) {
-                    showDiagnostics = !showDiagnostics
-                }
+                InsetDivider()
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ChoiceText("Copy", false) {
+                    ChoiceChip("Copy", false) {
                         diagStatus = if (controller.copyDiagnosticsToClipboard(ctx)) "Copied to clipboard" else "Copy failed"
                     }
-                    ChoiceText("Share", false) {
+                    ChoiceChip("Share", false) {
                         diagStatus = if (controller.shareDiagnostics(ctx)) "Opened share sheet" else "Share failed"
                     }
-                    ChoiceText("Report on GitHub", true) {
+                    ChoiceChip("Report on GitHub", true) {
                         diagStatus = if (controller.openGitHubDiagnosticIssue(ctx)) "Opened GitHub draft (report copied)" else "Could not open browser"
                     }
+                    ChoiceChip(if (showDiagnostics) "Hide log" else "View log", showDiagnostics) {
+                        showDiagnostics = !showDiagnostics
+                    }
                 }
-                diagStatus?.let { Text(it, color = Tokens.Good, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp)) }
-                ExpandedInfo(showDiagnostics) {
+                diagStatus?.let {
+                    Text(it, color = Tokens.Good, fontSize = 11.sp, modifier = Modifier.padding(start = 12.dp, bottom = 8.dp))
+                }
+                InfoTray(showDiagnostics) {
                     Text(controller.buildFullDiagnosticBundle(), color = Color(0xFFB8BCC2), fontSize = 10.sp, lineHeight = 14.sp)
                 }
             }
@@ -962,8 +937,273 @@ fun SettingsPage(
     }
 }
 
+/**
+ * Distinct grouped Settings Category Card with circular tinted vector icon badge, bold title,
+ * concise live summary subtitle, smoothly rotating chevron, and recessed child inset container.
+ */
 @Composable
-private fun AppUpdateCard(
+private fun SettingsCategoryCard(
+    title: String,
+    subtitle: String,
+    accent: Color,
+    icon: @Composable (Color) -> Unit,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    useInsetWrapper: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(180),
+        label = "settingsChevron",
+    )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(SettingsCardBg)
+            .border(0.9.dp, if (expanded) accent.copy(alpha = 0.42f) else SettingsCardBorder, RoundedCornerShape(16.dp)),
+    ) {
+        // Distinct Category Header
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent.copy(alpha = 0.16f))
+                    .border(0.6.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                icon(accent)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(subtitle, color = Tokens.Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Box(
+                Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (expanded) accent.copy(alpha = 0.16f) else Color(0xFF1A1F27)),
+                contentAlignment = Alignment.Center,
+            ) {
+                ProChevronIcon(
+                    color = if (expanded) accent else Color(0xFF9AA1AC),
+                    size = 13.dp,
+                    modifier = Modifier.graphicsLayer { rotationZ = chevronRot },
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            if (useInsetWrapper) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SettingsInsetBg)
+                        .border(0.6.dp, SettingsInsetBorder, RoundedCornerShape(12.dp)),
+                    content = content,
+                )
+            } else {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InsetDivider() {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = SettingsDivider,
+        modifier = Modifier.padding(horizontal = 12.dp),
+    )
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    label: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        Arrangement.SpaceBetween,
+        Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(label, color = if (enabled) Color(0xFFE6EAF0) else Tokens.Muted.copy(alpha = 0.5f), fontSize = 14.sp, fontWeight = FontWeight.Normal)
+            if (subtitle != null) {
+                Text(subtitle, color = Tokens.Muted, fontSize = 11.sp, lineHeight = 14.sp)
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = if (enabled) onCheckedChange else null,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.Black,
+                checkedTrackColor = Tokens.Accent,
+                uncheckedThumbColor = Color(0xFFD0D4DA),
+                uncheckedTrackColor = Color(0xFF232934),
+                uncheckedBorderColor = Color(0xFF343C4A),
+            ),
+            modifier = Modifier.graphicsLayer { scaleX = 0.88f; scaleY = 0.88f },
+        )
+    }
+}
+
+@Composable
+private fun PickerRow(
+    label: String,
+    value: String,
+    expanded: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val rot by animateFloatAsState(if (expanded) 90f else 0f, tween(150), label = "rowArrow")
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        Arrangement.SpaceBetween,
+        Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = if (enabled) Color(0xFFE6EAF0) else Tokens.Muted.copy(alpha = 0.5f),
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 10.dp),
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(7.dp))
+                .background(if (expanded) Tokens.Accent.copy(alpha = 0.16f) else Color(0xFF151920))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = value,
+                color = if (enabled) Tokens.Accent else Tokens.Muted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+            if (enabled) {
+                ProChevronIcon(Tokens.Accent, size = 11.dp, modifier = Modifier.graphicsLayer { rotationZ = rot })
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String, valueColor: Color = Tokens.Muted) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        Arrangement.SpaceBetween,
+        Alignment.CenterVertically,
+    ) {
+        Text(label, color = Color(0xFFBFC5CE), fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 10.dp))
+        Text(value, color = valueColor, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun OptionTray(visible: Boolean, content: @Composable RowScope.() -> Unit) {
+    AnimatedVisibility(visible = visible) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(SettingsTrayBg)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun InfoTray(visible: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    AnimatedVisibility(visible = visible) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(SettingsTrayBg)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun ChoiceChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    accent: Color = Tokens.Accent,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        color = when {
+            !enabled -> Tokens.Muted.copy(alpha = 0.4f)
+            selected -> Color.Black
+            accent == Tokens.Record -> Tokens.Record
+            else -> Color.White
+        },
+        fontSize = 12.sp,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) accent else Color(0xFF1D222B))
+            .border(0.6.dp, if (selected) accent else Color(0xFF2B3240), RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+    )
+}
+
+@Composable
+private fun SliderSetting(label: String, value: Float, onChange: (Float) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Text(label, color = Color(0xFFD0D4DA), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text("${(value * 100).roundToInt()}%", color = Tokens.Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+    Slider(
+        value = value,
+        onValueChange = onChange,
+        colors = SliderDefaults.colors(thumbColor = Tokens.Accent, activeTrackColor = Tokens.Accent, inactiveTrackColor = Color(0xFF262D38)),
+        modifier = Modifier.height(28.dp),
+    )
+}
+
+@Composable
+private fun AppUpdateCardContent(
     updater: GitHubUpdateChecker,
     state: UpdateUiState,
     repoInput: String,
@@ -989,42 +1229,31 @@ private fun AppUpdateCard(
         UpdateUiState.Checking -> "Checking…"
         is UpdateUiState.UpToDate -> "Up to date"
         is UpdateUiState.Available -> "New: ${state.release.tagName}"
-        is UpdateUiState.Downloading -> "Downloading ${state.progressPercent}%"
-        is UpdateUiState.NeedsInstallPermission -> "Step 1: Allow Installs"
+        is UpdateUiState.Downloading -> "${state.progressPercent}%"
+        is UpdateUiState.NeedsInstallPermission -> "Allow Installs"
         is UpdateUiState.ReadyToInstall -> "Ready to Install"
-        is UpdateUiState.Error -> "Update Issue"
+        is UpdateUiState.Error -> "Issue"
     }
 
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(CardBg)
-            .border(0.8.dp, DividerColor, RoundedCornerShape(10.dp))
-            .padding(14.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(SettingsInsetBg)
+            .border(0.6.dp, SettingsInsetBorder, RoundedCornerShape(12.dp))
+            .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Header: installed version + live status pill
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Column {
-                Text(
-                    "ProCam v${updater.currentVersionName()}",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    "Build ${updater.currentVersionCode()} · " + (lastCheckedMs?.let { formatRelativeCheck(it) } ?: "Not checked yet"),
-                    color = Tokens.Muted,
-                    fontSize = 11.sp,
-                )
+                Text("v${updater.currentVersionName()} (build ${updater.currentVersionCode()})", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(lastCheckedMs?.let { formatRelativeCheck(it) } ?: "Not checked yet", color = Tokens.Muted, fontSize = 11.sp)
             }
             Text(
                 badgeText,
                 color = badgeColor,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .background(badgeColor.copy(alpha = 0.14f))
@@ -1032,110 +1261,60 @@ private fun AppUpdateCard(
             )
         }
 
-        // State-specific details
         when (state) {
             is UpdateUiState.Available -> {
-                Text(
-                    "Release ${state.release.tagName} · ${UpdateCheckRules.formatMb(state.release.sizeBytes)}",
-                    color = Tokens.Accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Text("${state.release.tagName} · ${UpdateCheckRules.formatMb(state.release.sizeBytes)}", color = Tokens.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 if (state.release.releaseNotes.isNotBlank()) {
-                    Text(
-                        state.release.releaseNotes,
-                        color = Color(0xFFBFC5CC),
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(state.release.releaseNotes, color = Color(0xFFBFC5CC), fontSize = 11.sp, lineHeight = 15.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
                 }
             }
             is UpdateUiState.Downloading -> {
                 LinearProgressIndicator(
                     progress = { state.progressPercent / 100f },
                     color = Tokens.Accent,
-                    trackColor = DividerColor,
+                    trackColor = SettingsCardBorder,
                     modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
                 )
-                Text(
-                    "Downloading ${state.release.assetName} (${UpdateCheckRules.formatMb(state.release.sizeBytes)})…",
-                    color = Tokens.Muted,
-                    fontSize = 11.sp,
-                )
+                Text("Downloading ${state.release.assetName} (${UpdateCheckRules.formatMb(state.release.sizeBytes)})…", color = Tokens.Muted, fontSize = 11.sp)
             }
             is UpdateUiState.NeedsInstallPermission -> {
                 Text(
-                    state.hint ?: "Update downloaded and verified. Turn on 'Allow from this source' in Android Settings — ProCam will detect it automatically when you return.",
-                    color = Tokens.Warn,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    state.hint ?: "Update verified. Turn on 'Allow from this source' in Android Settings — ProCam will detect it automatically when you return.",
+                    color = Tokens.Warn, fontSize = 11.sp, lineHeight = 15.sp,
                 )
             }
             is UpdateUiState.ReadyToInstall -> {
-                Text(
-                    "Verified ${state.release.tagName} (${state.release.assetName}). Tap below to install.",
-                    color = Tokens.Good,
-                    fontSize = 12.sp,
-                )
+                Text("Verified ${state.release.tagName} (${state.release.assetName}). Ready to install.", color = Tokens.Good, fontSize = 12.sp)
             }
             is UpdateUiState.UpToDate -> {
-                Text(
-                    "You are running the latest published release of ProCam.",
-                    color = Color(0xFFBFC5CC),
-                    fontSize = 12.sp,
-                )
+                Text("You're on the latest published release.", color = Color(0xFFBFC5CC), fontSize = 12.sp)
             }
             is UpdateUiState.Error -> {
-                Text(state.message, color = Tokens.Record, fontSize = 12.sp, lineHeight = 16.sp)
+                Text(state.message, color = Tokens.Record, fontSize = 11.sp, lineHeight = 15.sp)
             }
             else -> Unit
         }
 
-        // Primary Action Button(s)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when (state) {
-                is UpdateUiState.Checking -> {
-                    UpdateActionButton("Checking…", Tokens.Muted, enabled = false, modifier = Modifier.weight(1f)) {}
-                }
-                is UpdateUiState.Downloading -> {
-                    UpdateActionButton("Cancel Download", Tokens.Record, enabled = true, modifier = Modifier.weight(1f)) {
-                        updater.cancelDownload()
-                    }
-                }
-                is UpdateUiState.Available -> {
-                    UpdateActionButton("Download ${state.release.tagName}", Tokens.Accent, true, Modifier.weight(1f)) {
-                        updater.downloadAndInstall(state.release)
-                    }
-                }
-                is UpdateUiState.NeedsInstallPermission -> {
-                    UpdateActionButton("Open Install Permission", Tokens.Warn, true, Modifier.weight(1f)) {
-                        onRequestPermission()
-                    }
-                }
-                is UpdateUiState.ReadyToInstall -> {
-                    UpdateActionButton("Install ${state.release.tagName}", Tokens.Good, true, Modifier.weight(1f)) {
-                        onLaunchInstaller(state.apkPath)
-                    }
-                }
+                is UpdateUiState.Checking -> UpdateActionButton("Checking…", Tokens.Muted, false, Modifier.weight(1f)) {}
+                is UpdateUiState.Downloading -> UpdateActionButton("Cancel Download", Tokens.Record, true, Modifier.weight(1f)) { updater.cancelDownload() }
+                is UpdateUiState.Available -> UpdateActionButton("Download ${state.release.tagName}", Tokens.Accent, true, Modifier.weight(1f)) { updater.downloadAndInstall(state.release) }
+                is UpdateUiState.NeedsInstallPermission -> UpdateActionButton("Open Install Permission", Tokens.Warn, true, Modifier.weight(1f)) { onRequestPermission() }
+                is UpdateUiState.ReadyToInstall -> UpdateActionButton("Install ${state.release.tagName}", Tokens.Good, true, Modifier.weight(1f)) { onLaunchInstaller(state.apkPath) }
                 is UpdateUiState.Error -> {
                     val rel = state.retryRelease
                     UpdateActionButton(if (rel != null) "Retry Download" else "Retry Check", Tokens.Accent, true, Modifier.weight(1f)) {
                         if (rel != null) updater.downloadAndInstall(rel) else updater.checkForUpdates()
                     }
                 }
-                else -> {
-                    UpdateActionButton("Check for Updates", Tokens.Accent, true, Modifier.weight(1f)) {
-                        updater.checkForUpdates()
-                    }
-                }
+                else -> UpdateActionButton("Check for Updates", Tokens.Accent, true, Modifier.weight(1f)) { updater.checkForUpdates() }
             }
             if (state is UpdateUiState.Available || state is UpdateUiState.ReadyToInstall || state is UpdateUiState.NeedsInstallPermission) {
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF1A1E24))
+                        .background(Color(0xFF1A1F27))
                         .clickable { updater.checkForUpdates() }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
@@ -1145,41 +1324,25 @@ private fun AppUpdateCard(
             }
         }
 
-        // Clean secondary options
-        HorizontalDivider(thickness = 0.5.dp, color = DividerColor)
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Text(
-                "Auto-check on launch",
-                color = Color(0xFFD0D3D6),
-                fontSize = 12.sp,
-                modifier = Modifier.clickable(onClick = onToggleAutoCheck),
-            )
-            Text(
-                if (autoCheck) "On" else "Off",
-                color = if (autoCheck) Tokens.Accent else Tokens.Muted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable(onClick = onToggleAutoCheck).padding(horizontal = 6.dp, vertical = 2.dp),
-            )
-        }
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Text(
-                "Install permission",
-                color = Tokens.Muted,
-                fontSize = 11.sp,
-            )
+        InsetDivider()
+        SettingsSwitchRow(
+            label = "Auto-check on launch",
+            checked = autoCheck,
+        ) { if (it != autoCheck) onToggleAutoCheck() }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Text("Install permission", color = Tokens.Muted, fontSize = 11.sp)
             Text(
                 if (canInstall) "Allowed" else "Not allowed yet",
                 color = if (canInstall) Tokens.Good else Tokens.Warn,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
             )
         }
         Text(
             if (showAdvancedRepo) "Hide repository source" else "Source: $repoInput (edit)",
             color = Tokens.Muted,
             fontSize = 11.sp,
-            modifier = Modifier.clickable(onClick = onToggleAdvancedRepo),
+            modifier = Modifier.clickable(onClick = onToggleAdvancedRepo).padding(horizontal = 12.dp, vertical = 2.dp),
         )
         AnimatedVisibility(visible = showAdvancedRepo) {
             OutlinedTextField(
@@ -1191,11 +1354,11 @@ private fun AppUpdateCard(
                 textStyle = LocalTextStyle.current.copy(fontSize = 13.sp, color = Color.White),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Tokens.Accent,
-                    unfocusedBorderColor = DividerColor,
+                    unfocusedBorderColor = SettingsCardBorder,
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
                 ),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
             )
         }
     }
@@ -1234,131 +1397,4 @@ private fun formatRelativeCheck(timestampMs: Long): String {
         diffSec < 86400L -> "Checked ${diffSec / 3600L}h ago"
         else -> "Checked ${diffSec / 86400L}d ago"
     }
-}
-
-@Composable
-private fun CollapsibleSection(
-    title: String,
-    summary: String,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onToggle)
-                .padding(top = 18.dp, bottom = 8.dp),
-            Arrangement.SpaceBetween,
-            Alignment.CenterVertically,
-        ) {
-            Text(title, color = if (expanded) Color.White else Tokens.Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(summary, color = Tokens.Muted, fontSize = 11.sp)
-                Text(if (expanded) "▾" else "›", color = Tokens.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = DividerColor)
-        AnimatedVisibility(visible = expanded) {
-            Column(Modifier.fillMaxWidth(), content = content)
-        }
-    }
-}
-
-@Composable
-private fun SettingsRow(
-    label: String,
-    value: String,
-    hasChevron: Boolean = false,
-    valueColor: Color = Tokens.Accent,
-    onClick: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(vertical = 13.dp),
-            Arrangement.SpaceBetween,
-            Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                color = Color.White,
-                fontSize = 15.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 12.dp),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(text = value, color = valueColor, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                if (hasChevron) Text("›", color = valueColor, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = DividerColor)
-    }
-}
-
-@Composable
-private fun SliderSetting(label: String, value: Float, onChange: (Float) -> Unit) {
-    Text("$label ${(value * 100).roundToInt()}%", color = Tokens.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-    Slider(
-        value = value,
-        onValueChange = onChange,
-        colors = SliderDefaults.colors(thumbColor = Tokens.Accent, activeTrackColor = Tokens.Accent),
-    )
-}
-
-@Composable
-private fun ExpandedChoices(visible: Boolean, content: @Composable RowScope.() -> Unit) {
-    AnimatedVisibility(visible = visible) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(ExpandedBg)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            content = content,
-        )
-    }
-}
-
-@Composable
-private fun ExpandedInfo(visible: Boolean, content: @Composable ColumnScope.() -> Unit) {
-    AnimatedVisibility(visible = visible) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(ExpandedBg)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            content = content,
-        )
-    }
-}
-
-@Composable
-private fun ChoiceText(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean = true,
-    color: Color = Tokens.Accent,
-    onClick: () -> Unit,
-) {
-    Text(
-        text = label,
-        color = when {
-            !enabled -> Tokens.Muted.copy(alpha = 0.4f)
-            selected -> Color.Black
-            else -> if (color == Tokens.Record) Tokens.Record else Color.White
-        },
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (selected) color else Color(0xFF1C1F23))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp),
-    )
 }

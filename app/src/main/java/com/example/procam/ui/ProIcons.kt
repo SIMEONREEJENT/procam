@@ -213,3 +213,94 @@ fun ProToolsIcon(color: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) 
         drawCircle(color, w * 0.11f, Offset(w * 0.62f, h * 0.68f))
     }
 }
+
+@Composable
+fun ProVideoIcon(color: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.09f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.10f, h * 0.25f),
+            size = Size(w * 0.56f, h * 0.50f),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+            style = Stroke(sw),
+        )
+        val tri = Path().apply {
+            moveTo(w * 0.68f, h * 0.42f)
+            lineTo(w * 0.90f, h * 0.28f)
+            lineTo(w * 0.90f, h * 0.72f)
+            lineTo(w * 0.68f, h * 0.58f)
+            close()
+        }
+        drawPath(tri, color = color, style = Stroke(sw, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun ProPhotoIcon(color: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.09f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.10f, h * 0.26f),
+            size = Size(w * 0.80f, h * 0.52f),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+            style = Stroke(sw),
+        )
+        drawLine(color, Offset(w * 0.34f, h * 0.26f), Offset(w * 0.40f, h * 0.16f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.40f, h * 0.16f), Offset(w * 0.60f, h * 0.16f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.60f, h * 0.16f), Offset(w * 0.66f, h * 0.26f), sw, StrokeCap.Round)
+        drawCircle(color, w * 0.14f, Offset(w * 0.50f, h * 0.52f), style = Stroke(sw))
+    }
+}
+
+@Composable
+fun ProUpdateIcon(color: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.095f
+        drawLine(color, Offset(w * 0.50f, h * 0.16f), Offset(w * 0.50f, h * 0.64f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.32f, h * 0.48f), Offset(w * 0.50f, h * 0.66f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.68f, h * 0.48f), Offset(w * 0.50f, h * 0.66f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.22f, h * 0.80f), Offset(w * 0.78f, h * 0.80f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun ProDiagIcon(color: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.095f
+        val path = Path().apply {
+            moveTo(w * 0.10f, h * 0.54f)
+            lineTo(w * 0.30f, h * 0.54f)
+            lineTo(w * 0.42f, h * 0.22f)
+            lineTo(w * 0.58f, h * 0.78f)
+            lineTo(w * 0.70f, h * 0.54f)
+            lineTo(w * 0.90f, h * 0.54f)
+        }
+        drawPath(path, color = color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun ProChevronIcon(color: Color, size: Dp = 16.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.12f
+        val path = Path().apply {
+            moveTo(w * 0.34f, h * 0.22f)
+            lineTo(w * 0.66f, h * 0.50f)
+            lineTo(w * 0.34f, h * 0.78f)
+        }
+        drawPath(path, color = color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+

@@ -1,0 +1,78 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer machined aluminum camera barrel -->
+    <path
+        android:pathData="M54,27 A27,27 0 1,0 54,81 A27,27 0 1,0 54,27 Z"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FF3A4350">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="30"
+                android:startY="28"
+                android:endX="78"
+                android:endY="80">
+                <item android:color="#FF282F3A" android:offset="0.0" />
+                <item android:color="#FF15191F" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Cyan anodized inner trim ring -->
+    <path
+        android:pathData="M54,32 A22,22 0 1,0 54,76 A22,22 0 1,0 54,32 Z"
+        android:fillColor="#FF0A0D11"
+        android:strokeWidth="1.4"
+        android:strokeColor="#CC47B5FF" />
+
+    <!-- Deep glass optical chamber -->
+    <path
+        android:pathData="M54,35.5 A18.5,18.5 0 1,0 54,72.5 A18.5,18.5 0 1,0 54,35.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="50"
+                android:centerY="49"
+                android:gradientRadius="22">
+                <item android:color="#FF172B3F" android:offset="0.0" />
+                <item android:color="#FF090D12" android:offset="0.72" />
+                <item android:color="#FF040608" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Six precision iris aperture blades -->
+    <path
+        android:pathData="M54,36 L65,45.5 M69.6,45 L61.5,58.5 M69.6,63 L52.5,63.2 M54,72 L43,62.5 M38.4,63 L46.5,49.5 M38.4,45 L55.5,44.8"
+        android:strokeWidth="1.45"
+        android:strokeColor="#AA7FD0FF"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- Center aperture pupil -->
+    <path
+        android:pathData="M54,45.5 A8.5,8.5 0 1,0 54,62.5 A8.5,8.5 0 1,0 54,45.5 Z"
+        android:fillColor="#FF05070A"
+        android:strokeWidth="1.0"
+        android:strokeColor="#9947B5FF" />
+
+    <!-- Lens element specular highlights -->
+    <path
+        android:pathData="M49.2,49.0 A2.7,2.7 0 1,0 49.2,54.4 A2.7,2.7 0 1,0 49.2,49.0 Z"
+        android:fillColor="#B347B5FF" />
+    <path
+        android:pathData="M50.3,48.3 A1.2,1.2 0 1,0 50.3,50.7 A1.2,1.2 0 1,0 50.3,48.3 Z"
+        android:fillColor="#EEFFFFFF" />
+    <path
+        android:pathData="M58.3,57.2 A1.3,1.3 0 1,0 58.3,59.8 A1.3,1.3 0 1,0 58.3,57.2 Z"
+        android:fillColor="#6647B5FF" />
+
+    <!-- Subtle top-right cinema REC tally dot -->
+    <path
+        android:pathData="M73.5,33.5 A2.8,2.8 0 1,0 73.5,39.1 A2.8,2.8 0 1,0 73.5,33.5 Z"
+        android:fillColor="#FFE5433D" />
+</vector>
